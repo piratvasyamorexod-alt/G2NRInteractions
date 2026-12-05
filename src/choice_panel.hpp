@@ -21,14 +21,14 @@ struct Box {
 
 struct Line { int choice; std::string text; };
 
-enum class HighlightControl { None, Close };
+enum class HighlightControl { None, Close, Mining };
 struct ChoiceHighlight {
     std::optional<int> row;
     HighlightControl control = HighlightControl::None;
 };
 
 struct Panel {
-    Box frame, close;
+    Box frame, close, miningTab;
     int padding = 0, rowHeight = 0, capacity = 0;
     int offset = 0, exit = -1;
     std::vector<Line> lines;
@@ -41,6 +41,7 @@ struct Panel {
     }
 
     std::optional<int> Hit(Point point) const {
+        if (miningTab.Contains(point)) return std::nullopt;
         if (exit >= 0 && close.Contains(point)) return exit;
         for (int i = 0; i < capacity && offset + i < static_cast<int>(lines.size()); ++i) {
             if (Row(i).Contains(point)) return lines[offset + i].choice;
@@ -51,6 +52,7 @@ struct Panel {
     ChoiceHighlight Highlight(std::optional<Point> pointer, bool keyboard, int selected) const {
         if (keyboard) return {selected};
         if (!pointer) return {};
+        if (miningTab.Contains(*pointer)) return {{}, HighlightControl::Mining};
         if (exit >= 0 && close.Contains(*pointer)) return {{}, HighlightControl::Close};
         return {Hit(*pointer)};
     }
@@ -88,7 +90,7 @@ inline int ExitIndex(const std::vector<std::string>& choices, int nativeBye, std
 template<class Measure>
 std::optional<Panel> BuildPanel(int width, int height, int fontHeight,
                                 const std::vector<std::string>& choices, int exit, Measure measure,
-                                int subtitleCeiling = 0) {
+                                int subtitleCeiling = 0, int miningTabTextWidth = 0) {
     if (width < 400 || height < 300 || fontHeight < 6 || fontHeight > 64 || choices.empty()) return std::nullopt;
     Panel panel;
     panel.exit = exit;
@@ -124,8 +126,9 @@ std::optional<Panel> BuildPanel(int width, int height, int fontHeight,
     int floor = height - (std::clamp(height / 18, 35, 72) + std::clamp(height / 60, 8, 28) + 32);
     if (subtitleCeiling > 0) floor = (std::min)(floor, subtitleCeiling);
     const int usable = (std::min)(height / 3, floor - height / 2);
+    const int tabHeight = miningTabTextWidth > 0 ? panel.rowHeight + 4 : 0;
     panel.capacity = (std::min)({static_cast<int>(panel.lines.size()), 9,
-                                (usable - 2 * panel.padding) / panel.rowHeight});
+                                (usable - 2 * panel.padding - tabHeight) / panel.rowHeight});
     if (panel.capacity < 2 && static_cast<int>(panel.lines.size()) > panel.capacity) return std::nullopt;
     if (panel.capacity <= 0) return std::nullopt;
     const int panelHeight = panel.capacity * panel.rowHeight + 2 * panel.padding;
@@ -134,6 +137,9 @@ std::optional<Panel> BuildPanel(int width, int height, int fontHeight,
         panel.close = {panel.frame.Right() - panel.padding - panel.rowHeight,
                        panel.frame.y + panel.padding, panel.rowHeight, panel.rowHeight};
     }
+    if (tabHeight && miningTabTextWidth + 24 <= panel.frame.w - 24)
+        panel.miningTab = {panel.frame.Right() - 12 - (miningTabTextWidth + 24), panel.frame.y - tabHeight + 1,
+                           miningTabTextWidth + 24, tabHeight};
     return panel;
 }
 

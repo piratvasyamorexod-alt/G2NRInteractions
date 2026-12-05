@@ -189,6 +189,8 @@ int digs=0, skill=0, exits=0;
 zCViewDialogChoice views[2];
 NativeLine lines[3];
 oCInfo options[3];
+int simulatedReserve=3;
+oCInfoManager infoManager;
 
 void Render() { GameRender(ogame, nullptr); }
 void Tick() { TrackManager(&nativeManager, nullptr); }
@@ -202,6 +204,8 @@ void ClickAt(G2Interactions::Box box) {
 }
 
 void OpenMine() {
+    focus = true;
+    nativeManager.IsWaitingForScript = 0;
     { const LoadScope load; }
     nativeManager.Npc = &hero;
     nativeManager.IsDone = nativeManager.IsWaitingForClose = 0;
@@ -229,6 +233,27 @@ void NativeExit() {
 }
 
 int main() {
+    // Synthetic stand-in bytes with the same hashes, no game script goes into this fixture.
+    std::vector<unsigned char> data(2400000);
+    const auto set = [&](const Fingerprint& f, std::array<unsigned char,5> tail) {
+        std::copy(tail.begin(),tail.end(),data.begin()+f.offset+f.length-5);
+        parser->symbols[f.symbol]={zPAR_TYPE_FUNC,1,f.offset,zPAR_FLAG_CONST,{}};
+    };
+    set(goldScript[0],{117,45,0,216,153});
+    set(goldScript[1],{66,194,1,68,0});
+    set(goldScript[2],{244,93,0,94,210});
+    set(goldScript[3],{145,250,1,82,207});
+    parser->stack={data.data(),static_cast<int>(data.size())};
+    parser->symbols["MOBSI_NONE"]={zPAR_TYPE_INT,1,0,zPAR_FLAG_CONST,{}};
+    for (unsigned i=1;i<=53;++i) {
+        char name[24]{};
+        std::snprintf(name,sizeof(name),"GOLDMOB_%02u_AMOUNT",i);
+        parser->symbols[name]={zPAR_TYPE_INT,1,0,0,{}};
+    }
+    parser->ids["PC_GOLDHACKEN_ADDON_HOUR"]=1;
+    parser->ids["PC_GOLDHACKEN_ADDON_HOUR_INFO"]=111;
+    options[1].instance=1;
+    options[1].pd.information=111;
     parser->symbols["DIALOG_ENDE"]={zPAR_TYPE_STRING,1,0,zPAR_FLAG_CONST,zSTRING("Leave")};
     parser->symbols["PLAYER_MOBSI_PRODUCTION"]={zPAR_TYPE_INT,1,0,0,{}};
     parser->symbols["MOBSI_GOLDHACKEN"]={zPAR_TYPE_INT,1,17,zPAR_FLAG_CONST,{}};
@@ -250,17 +275,30 @@ int main() {
     };
     PollHook.ptr=[](){};
     RenderHook.ptr=[](oCGame*,void*){DrawChoice(&View(),nullptr);};
-    CollectHook.ptr=[](Manager*,void*){
+    ReadOptionHook.ptr=[](oCInfoManager*,void*,oCNpc*,oCNpc*,int i){return &options[i];};
+    AddOptionHook.ptr=[](zCViewDialogChoice* view,zSTRING& text,int i){
+        lines[i].Text=text;
+        view->ListTextLines.push_back(&lines[i]);
+        ++view->Choices;
+    };
+    CollectHook.ptr=[](Manager* m,void*){
         View().ListTextLines.clear();
-        View().Choices=3;
+        View().Choices=0;
         for(int i=0;i<3;i++){
-            lines[i].Text=options[i].pd.description;
-            View().ListTextLines.push_back(&lines[i]);
+            auto* info=ReadOption(&infoManager,nullptr,m->Npc,m->Player,i);
+            AddOption(&View(),info->pd.description,i);
         }
     };
     AcceptInfoHook.ptr=[](Manager*,oCInfo* info){
         if (info==&options[0]) ++skill;
-        else if (info==&options[1]) ++digs;
+        else if (info==&options[1]) {
+            if (simulatedReserve-- > 0) {
+                ++digs;
+                ++parser->symbols["GOLDMOB_01_AMOUNT"].value;
+            } else {
+                parser->symbols["PLAYER_MOBSI_PRODUCTION"].value=0;
+            }
+        }
         else if (info==&options[2]) ++exits;
     };
     EndInfoHook.ptr=[](Manager*,void*){};
@@ -273,6 +311,7 @@ int main() {
     };
 
     OpenMine();
+    simulatedReserve=20;
     auto row=frame->panel.Row(2);
     View().Select(1);
     cursor={row.x+1,row.y+1};
@@ -338,4 +377,60 @@ int main() {
     Tick(); Render();
     assert(handoff.State()==ChoiceHandoff::Phase::NativeOnly && !mouse.IsActive());
     NativeExit();
+    // Native acceptance, inactive-window signal while foreground remains the game,
+    // a busy recollection, and a fresh ready choice, without rendering a new frame.
+    OpenMine();
+    simulatedReserve=2;
+    const int initial=digs;
+    assert(frame->panel.miningTab.w > 0);
+    ClickAt(frame->panel.miningTab);
+    assert(goldRun && handoff.State()==ChoiceHandoff::Phase::Pending);
+    nativeManager.IsWaitingForSelection=0;
+    nativeManager.IsWaitingForClose=1;
+    mouse.SignalActivation();
+    PollChoice();
+    assert(goldRun && handoff.State()==ChoiceHandoff::Phase::Pending);
+    auto finishCycle = [&] {
+        assert(View().IsDone);
+        AcceptInfo(&nativeManager,&options[View().ChoiceSelected]);
+        View().IsDone=0;
+        nativeManager.IsWaitingForClose=0;
+        nativeManager.IsWaitingForScript=1;
+        CollectOptions(&nativeManager,nullptr);
+        Tick();
+        assert(!View().IsDone);
+        nativeManager.IsWaitingForScript=0;
+        nativeManager.IsWaitingForSelection=1;
+        Tick();
+    };
+    finishCycle();
+    assert(goldRun && View().IsDone && digs==initial+1);
+    finishCycle();
+    assert(goldRun && View().IsDone && digs==initial+2);
+    finishCycle();
+    assert(!goldRun && !View().IsDone && digs==initial+2);
+    NativeExit();
+
+    OpenMine();
+    ClickAt(frame->panel.miningTab);
+    focus=false;
+    PollChoice();
+    assert(!goldRun && !mouse.IsActive());
+    focus=true;
+    NativeExit();
+
+    OpenMine();
+    ClickAt(frame->panel.miningTab);
+    now+=8001;
+    Tick();
+    assert(!goldRun && !mouse.IsActive());
+    NativeExit();
+
+    OpenMine();
+    ClickAt(frame->panel.miningTab);
+    AcceptInfoHook.ptr=[](Manager*,oCInfo*){};
+    AcceptInfo(&nativeManager,&options[1]);
+    assert(!goldRun && handoff.State()==ChoiceHandoff::Phase::NativeOnly);
+    NativeExit();
+
 }

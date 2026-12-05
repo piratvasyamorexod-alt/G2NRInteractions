@@ -11,14 +11,16 @@ public:
 private:
     Phase phase = Phase::Idle;
     std::uint64_t started = 0;
+    std::uint64_t timeout = 1500;
 
 public:
     Phase State() const { return phase; }
     bool OwnsUI() const { return phase == Phase::Idle; }
     void Reset() { phase = Phase::Idle; }
 
-    void Begin(std::uint64_t now) {
+    void Begin(std::uint64_t now, std::uint64_t limit = 1500) {
         started = now;
+        timeout = limit;
         phase = Phase::Pending;
     }
 
@@ -30,11 +32,11 @@ public:
 
     Outcome Observe(std::uint64_t now, bool rebuilt, bool ready) {
         if (phase == Phase::Pending) {
-            if (rebuilt) {
+            if (rebuilt && ready) {
                 Cancel();
                 return Outcome::Replaced;
             }
-            if (now - started >= 1500) {
+            if (now - started >= timeout) {
                 Cancel();
                 return Outcome::MissingCallback;
             }
@@ -43,7 +45,7 @@ public:
                 Reset();
                 return Outcome::Complete;
             }
-            if (now - started >= 1500) {
+            if (now - started >= timeout) {
                 Cancel();
                 return Outcome::Stalled;
             }
