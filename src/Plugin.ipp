@@ -457,7 +457,7 @@ void __fastcall AddOption(zCViewDialogChoice* view, zSTRING& text, int value) {
 
 void __fastcall AcceptInfo(Manager*, oCInfo*);
 auto AcceptInfoHook = Union::CreateHook(
-    SIGNATURE_OF(&Manager::OnInfo, void(__fastcall Manager::*)(oCInfo*)),
+    SIGNATURE_OF(static_cast<void(__fastcall Manager::*)(oCInfo*)>(&Manager::OnInfo)),
     &AcceptInfo, Union::HookType::Hook_Detours);
 void __fastcall AcceptInfo(Manager* self, oCInfo* info) {
     const bool dispatched = info && mining.BeginAction(info->instance, info->pd.information);

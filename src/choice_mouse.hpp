@@ -10,7 +10,7 @@ class ChoiceMouse {
     bool active = false, listening = false, restoreDevice = false, center = true;
     bool held = false;
     static inline ChoiceMouse* current = nullptr;
-    bool ownPress = false, releaseSeen = false;
+    bool ownPress = false, releaseSeen = false, polledPress = false;
 
     static void Reacquire() { reinterpret_cast<int(__cdecl*)()>(0x004D3D30)(); }
 
@@ -23,6 +23,7 @@ class ChoiceMouse {
             if (!self->active && !self->ownPress) return false;
             self->ownPress = true;
             self->releaseSeen = false;
+            self->polledPress = false;
             return true;
         case WM_LBUTTONUP:
             if (!self->active && !self->ownPress) return false;
@@ -118,8 +119,11 @@ public:
     }
 
     void AfterNativePoll() {
-        if (ownPress && (releaseSeen || !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))) {
-            ownPress = releaseSeen = false;
+        // A swallowed low-level press need not reach Win32's asynchronous state.
+        // Keep ownership until we see its actual release on the event path.
+        if (ownPress && (releaseSeen || !InventoryMouse::HasFocus(window)
+            || (polledPress && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)))) {
+            ownPress = releaseSeen = polledPress = false;
             if (!active) StopWatching();
         }
     }
@@ -141,7 +145,7 @@ public:
         const bool edge = down && !held;
         held = down;
         if (listening) return {ScreenPoint(input.leftClick), ScreenPoint(input.wheelPosition), input.wheel};
-        if (edge) ownPress = true;
+        if (edge && !ownPress) ownPress = polledPress = true;
         return {edge ? Position() : std::nullopt, std::nullopt, 0};
     }
 };
