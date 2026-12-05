@@ -124,6 +124,8 @@ public:
         if (!ownPress) StopWatching();
     }
 
+    bool IsActive() const { return active; }
+
     bool TakeFocusLoss() { return events.TakeFocusLoss(); }
 
     bool BlocksNative() const {
