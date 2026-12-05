@@ -193,29 +193,26 @@ std::optional<int> ScriptInt(const std::string& name, bool constant) {
     return value;
 }
 
-std::string MiningScript(oCNpc& hero) {
-    auto* mob = hero.GetInteractMob();
-    if (!mob) return {};
-    const auto name = std::string_view(mob->onStateFuncName.ToChar());
-    if (!IsMiningScript(name)) return {};
-    std::string result(name);
-    for (auto& ch : result) if (ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
+bool IsGoldProduction(oCNpc& hero) {
+    const auto* mob = hero.GetInteractMob();
+    if (!mob || !IsGoldMiningScript(mob->onStateFuncName.ToChar())) return false;
     const auto production = ScriptInt("PLAYER_MOBSI_PRODUCTION", false);
-    if (!production || ScriptInt("MOBSI_" + result, true) != production) return {};
-    return result;
+    return production && ScriptInt("MOBSI_GOLDHACKEN", true) == production;
+}
+
+bool StandardChoiceMode() {
+    return manager->Mode == Manager::INFO_MGR_MODE_INFO || manager->Mode == Manager::INFO_MGR_MODE_CHOICE;
+}
+
+bool ActiveChoiceSession() {
+    return manager && StandardChoiceMode() && !manager->IsDone && manager->Player == player && manager->Npc;
 }
 
 bool ChoiceContext(const zCViewDialogChoice* choice) {
     return handoff.State() != ChoiceHandoff::Phase::NativeOnly && !loadDepth && manager && choice
         && choice == manager->DlgChoice && choice != manager->DlgStatus && choice->ViewParent
         && ogame && player && screen && zrenderer && HasFocus() && !ogame->IsOnPause() && !InventoryOwnsMouse()
-        && ((manager->Player == player && manager->Npc)
-            || (manager->IsDone && !manager->Player && !manager->Npc))
-        && (manager->Mode == Manager::INFO_MGR_MODE_INFO || manager->Mode == Manager::INFO_MGR_MODE_CHOICE);
-}
-
-bool SupportedOwner() {
-    return manager->Npc && (manager->Npc != player || !MiningScript(*player).empty());
+        && (ActiveChoiceSession() || (StandardChoiceMode() && manager->IsDone && !manager->Player && !manager->Npc));
 }
 
 bool HasRows(const zCViewDialogChoice& view) {
@@ -291,7 +288,7 @@ struct GoldOption { int row, instance, action; };
 
 std::optional<GoldOption> CurrentGold(zCViewDialogChoice& view, bool requireMobReady = true) {
     if (!parser || !player || manager->Npc != player || manager->Mode != Manager::INFO_MGR_MODE_INFO
-        || boundView != &view || MiningScript(*player) != "GOLDHACKEN") return std::nullopt;
+        || boundView != &view || !IsGoldProduction(*player)) return std::nullopt;
     auto* mob = player->GetInteractMob();
     if (!mob || (requireMobReady && !mob->IsInState(player, 1))) return std::nullopt;
     for (const auto& fingerprint : goldScript) if (!MatchesScript(fingerprint)) return std::nullopt;
@@ -575,7 +572,7 @@ void __fastcall AcceptSubchoice(Manager* self, oCInfoChoice* choice) {
 
 bool CurrentFrame(zCViewDialogChoice* choice) {
     return frame && frame->interactive && handoff.OwnsUI() && ChoiceContext(choice)
-        && ReadyToChoose(*choice) && SupportedOwner() && HasRows(*choice)
+        && ReadyToChoose(*choice) && HasRows(*choice)
         && SameSession(*frame, choice) && SameChoices(*frame, *choice) && frame->generation == choiceGeneration;
 }
 
@@ -687,7 +684,7 @@ bool IsAutoChoiceView(const zCViewDraw* view) {
         && player == nativePlayer && ogame->GetGameWorld() == nativeWorld
         && manager->Player == player && manager->Npc == player && manager->Mode == Manager::INFO_MGR_MODE_INFO
         && !manager->IsDone && !manager->IsWaitingForEnd && player->GetInteractMob() == goldRun->mob
-        && !ogame->IsOnPause() && HasFocus() && !InventoryOwnsMouse() && MiningScript(*player) == "GOLDHACKEN";
+        && !ogame->IsOnPause() && HasFocus() && !InventoryOwnsMouse() && IsGoldProduction(*player);
 }
 
 void __fastcall AdvanceChoiceFX(zCViewFX*, void*);
@@ -744,12 +741,12 @@ void DrawChoicePass(zCViewDraw* self, DrawNative native) {
     // Keep an outgoing snapshot during native close even if the manager already cleared the rows.
     const bool closing = choice->TimeClose > 0 || manager->IsWaitingForClose || manager->IsWaitingForEnd;
     const bool previous = frame && SameView(*frame, choice);
-    const bool supported = SupportedOwner();
+    const bool supported = ActiveChoiceSession();
     const bool fresh = supported && !closing && !manager->IsDone && HasRows(*choice);
     const bool paint = fresh ? PrepareChoice(*choice) && !frame->hidden : closing && previous && !frame->hidden;
     const bool knownEmpty = choice->Choices == 0 && choice->ListTextLines.GetNumInList() == 0
         && (closing || manager->IsWaitingForOpen || choice->TimeOpen > 0) && (previous || supported);
-    const bool tail = previous && (closing || manager->IsDone || (!supported && frame->hidden));
+    const bool tail = previous && (closing || manager->IsDone || (!goldRun && frame && frame->hidden));
     if (!paint && !knownEmpty && !tail) {
         ReleaseInput();
         native();

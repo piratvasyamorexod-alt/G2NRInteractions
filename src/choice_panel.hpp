@@ -89,18 +89,12 @@ struct Panel {
     }
 };
 
-inline bool IsMiningScript(std::string_view input) {
-    constexpr std::string_view states[]{
-        "GOLDHACKEN", "ERZHACKEN", "EISENERZHACKEN", "ROTESERZHACKEN", "SCHWARZESERZHACKEN"
-    };
-    for (auto state : states) {
-        if (state.size() != input.size()) continue;
-        if (std::equal(state.begin(), state.end(), input.begin(), [](char upper, char value) {
-            if (value >= 'a' && value <= 'z') value -= 'a' - 'A';
-            return upper == value;
-        })) return true;
-    }
-    return false;
+inline bool IsGoldMiningScript(std::string_view input) {
+    constexpr std::string_view state = "GOLDHACKEN";
+    return input.size() == state.size() && std::equal(state.begin(), state.end(), input.begin(), [](char upper, char value) {
+        if (value >= 'a' && value <= 'z') value -= 'a' - 'A';
+        return upper == value;
+    });
 }
 
 inline int ExitIndex(const std::vector<std::string>& choices, int nativeBye, std::string_view descriptor) {

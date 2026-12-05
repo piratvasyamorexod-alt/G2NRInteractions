@@ -555,6 +555,91 @@ int main() {
     OpenMine(); // real SetNpc boundary, same actor and reused view
     assert(frame->interactive && nativeTextures == firstGoldTextures);
 
+    // A native self-dialog may exist without any recognisable MobSI script or parser data.
+    OpenMine();
+    auto* savedParser = parser;
+    parser=nullptr;
+    const auto previousInfoHandler=AcceptInfoHook.ptr;
+    AcceptInfoHook.ptr=[](Manager*,oCInfo* info){assert(info==&options[1]);};
+    vein.onStateFuncName=zSTRING("");
+    options[0].pd.description=zSTRING("Same label");
+    options[1].pd.description=zSTRING("Same label");
+    options[2].pd.description=zSTRING("Leave");
+    ReleaseView();
+    CollectOptions(&nativeManager,nullptr);
+    View().HasOpened=0;
+    View().HasClosed=1;
+    View().TimeOpen=0.125f;
+    nativeManager.IsWaitingForOpen=1;
+    nativeManager.IsWaitingForSelection=0;
+    const int selfTextures=nativeTextures;
+    Render();
+    assert(frame && !frame->interactive && frame->panel.miningTab.w==0 && nativeTextures==selfTextures);
+    View().TimeOpen=0.25f;
+    Render();
+    nativeManager.IsWaitingForOpen=0;
+    nativeManager.IsWaitingForSelection=1;
+    Render();
+    const int selfHandlers=nativeHandlers;
+    View().Select(0);
+    ClickAt(frame->panel.Row(1));
+    assert(View().ChoiceSelected==1 && nativeHandlers==selfHandlers+1);
+    AcceptInfo(&nativeManager,&options[1]);
+    nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;
+    nativeManager.Info=&options[1];
+    CollectSubchoicesHook.ptr=[](Manager*,oCInfo*) {
+        View().ListTextLines.clear();
+        View().Choices=0;
+        zSTRING make("Make"), back("Back");
+        AddOption(&View(),make,0);
+        AddOption(&View(),back,1);
+        View().IsDone=0;
+        View().ChoiceSelected=1;
+        return 1;
+    };
+    assert(CollectSubchoices(&nativeManager,&options[1])==1);
+    Tick(); Render();
+    assert(frame->interactive && frame->choices.at(1)=="Back" && nativeTextures==selfTextures);
+    assert(DispatchInput(KEY_RETURN)==1 && View().ChoiceSelected==1 && nativeHandlers==selfHandlers+2);
+    oCInfoChoice selfBack;
+    AcceptSubchoiceHook.ptr=[](Manager* m,oCInfoChoice*) {
+        m->Mode=Manager::INFO_MGR_MODE_INFO;
+        m->Info=nullptr;
+        View().IsDone=0;
+        CollectOptions(m,nullptr);
+    };
+    AcceptSubchoice(&nativeManager,&selfBack);
+    Tick(); Render();
+    assert(frame->interactive && frame->choices.at(1)=="Same label" && nativeTextures==selfTextures);
+    NativeExit();
+    nativeManager.IsDone=1;
+    StartInfoSession(&nativeManager,&hero);
+    nativeManager.IsDone=0;
+    CollectOptions(&nativeManager,nullptr);
+    Render();
+    assert(frame->interactive && frame->panel.miningTab.w==0 && nativeTextures==selfTextures);
+
+    // Mode, exact view and live participants are required independently of the labels.
+    nativeManager.Mode=Manager::INFO_MGR_MODE_IMPORTANT;
+    Render();
+    assert(!mouse.IsActive() && nativeTextures==selfTextures+1);
+    nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
+    nativeManager.Player=&npc;
+    Render();
+    assert(!mouse.IsActive() && nativeTextures==selfTextures+2);
+    nativeManager.Player=&hero;
+    nativeManager.DlgStatus=&View();
+    Render();
+    assert(!mouse.IsActive() && nativeTextures==selfTextures+3);
+    nativeManager.DlgStatus=nullptr;
+    hero.inventory2.open=true;
+    Render();
+    assert(!mouse.IsActive() && nativeTextures==selfTextures+4);
+    hero.inventory2.open=false;
+    AcceptInfoHook.ptr=previousInfoHandler;
+    parser=savedParser;
+    vein.onStateFuncName=zSTRING("GOLDHACKEN");
+
     // Normal NPC options, native nested CollectChoices, long script, BACK, and trade return.
     auto startNpc = [&] {
         OpenMine();
