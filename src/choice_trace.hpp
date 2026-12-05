@@ -28,7 +28,7 @@ void TraceChoice(const char* event, const Manager* state, int detail = -1) {
     if (file == INVALID_HANDLE_VALUE) return;
     char line[256];
     const int size = std::snprintf(line, sizeof(line),
-        "0.1.5 %s detail=%d mode=%d selection=%d open=%d script=%d end=%d close=%d done=%d\r\n",
+        "0.1.6 %s detail=%d mode=%d selection=%d open=%d script=%d end=%d close=%d done=%d\r\n",
         event, detail, state ? static_cast<int>(state->Mode) : -1,
         state ? state->IsWaitingForSelection : 0, state ? state->IsWaitingForOpen : 0,
         state ? state->IsWaitingForScript : 0, state ? state->IsWaitingForEnd : 0,

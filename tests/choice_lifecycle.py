@@ -14,8 +14,11 @@ class ChoiceMouse {
     bool active=false, ownPress=false, release=false, activation=false;
     std::optional<Point> queued;
 public:
-    bool Prepare(){active=true;return true;}
-    void Leave(bool=false){active=false;queued.reset();}
+    bool selecting=false;
+    bool Prepare(bool take){active=true;selecting=take;return true;}
+    void DiscardChoices(){queued.reset();}
+    bool Selecting()const{return selecting;}
+    void Leave(bool=false){active=false;selecting=false;queued.reset();}
     bool TakeFocusLoss(){return std::exchange(activation,false);}
     void SignalActivation(){activation=true;}
     bool BlocksNative()const{return active||ownPress;}

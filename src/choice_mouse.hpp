@@ -56,6 +56,14 @@ class ChoiceMouse {
         window = nullptr;
     }
 
+    void RestoreDevice() {
+        if (std::exchange(restoreDevice, false) && owner && owner == zinput
+            && !owner->GetDeviceEnabled(zINPUT_MOUSE)) {
+            owner->SetDeviceEnabled(zINPUT_MOUSE, TRUE);
+            if (InventoryMouse::HasFocus(window)) Reacquire();
+        }
+    }
+
     std::optional<Point> ScreenPoint(std::optional<POINT> p) const {
         if (!p || !screen || !PtInRect(&client, *p)) return std::nullopt;
         return Point{MulDiv(p->x - client.left, screen->psizex, client.right - client.left),
@@ -65,10 +73,11 @@ class ChoiceMouse {
 public:
     ~ChoiceMouse() { StopWatching(); }
 
-    bool Prepare() {
+    bool Prepare(bool takingChoices) {
         const HWND root = InventoryMouse::WindowRoot(hWndApp);
         if (!zinput || !InventoryMouse::HasFocus(root)) return false;
         if (!InventoryMouse::ClientBounds(root, client)) return false;
+        if (active && (window != root || owner != zinput)) Leave();
         if (!active) {
             if (window && root != window) StopWatching();
             window = root;
@@ -84,29 +93,32 @@ public:
                 return false;
             }
             owner = zinput;
-            restoreDevice = owner->GetDeviceEnabled(zINPUT_MOUSE) != 0;
             cursor.Enter(window, client, std::exchange(center, false));
             held = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
             active = true;
         }
         if (zinput != owner) return false;
-        if (owner->GetDeviceEnabled(zINPUT_MOUSE)) {
+        if (takingChoices && owner->GetDeviceEnabled(zINPUT_MOUSE)) {
+            restoreDevice = true;
             owner->SetDeviceEnabled(zINPUT_MOUSE, FALSE);
             Reacquire();
+        } else if (!takingChoices) {
+            RestoreDevice();
         }
         return true;
+    }
+
+    void DiscardChoices() {
+        events.Discard();
+        held = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
     }
 
     void Leave(bool nextInteraction = false) {
         if (std::exchange(active, false)) {
             cursor.Leave();
-            if (restoreDevice && owner && owner == zinput && !owner->GetDeviceEnabled(zINPUT_MOUSE)) {
-                owner->SetDeviceEnabled(zINPUT_MOUSE, TRUE);
-                if (InventoryMouse::HasFocus(window)) Reacquire();
-            }
-            restoreDevice = false;
+            RestoreDevice();
             owner = nullptr;
-            events.Discard();
+            DiscardChoices();
         }
         if (nextInteraction) center = true;
         if (!ownPress) StopWatching();

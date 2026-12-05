@@ -89,6 +89,13 @@ struct Frame {
 std::optional<Frame> frame;
 std::unique_ptr<Visuals> visuals;
 ChoiceMouse mouse;
+struct PointerSession {
+    const Manager* owner;
+    const oCWorld* world;
+    const oCNpc* hero;
+    const oCNpc* npc;
+};
+std::optional<PointerSession> pointerSession;
 Manager* manager = nullptr;
 int loadDepth = 0;
 bool rendering = false;
@@ -136,14 +143,20 @@ void RememberNativeContext() {
     nativeMob = player ? player->GetInteractMob() : nullptr;
 }
 
-void ReleaseInput() {
+void InvalidateChoice() {
     if (frame) frame->interactive = false;
-    mouse.Leave();
+    mouse.DiscardChoices();
+}
+
+void DropFrame() {
+    InvalidateChoice();
+    frame.reset();
 }
 
 void ReleaseView() {
-    ReleaseInput();
-    frame.reset();
+    DropFrame();
+    pointerSession.reset();
+    mouse.Leave();
     visuals.reset();
     lastPointer.reset();
     keyboardHighlight = true;
@@ -174,8 +187,9 @@ int SubtitleCeiling() {
     return ceiling;
 }
 
-bool InventoryOwnsMouse() {
-    if (player->inventory2.IsOpen() || zCMenu::GetActive()) return true;
+bool OtherUiOwnsInput() {
+    if (player->inventory2.IsOpen() || zCMenu::GetActive()
+        || oCDocumentManager::GetDocumentManager().GetEnableHandleEvent()) return true;
     for (auto* node = oCItemContainer::contList.GetNextInList(); node; node = node->GetNextInList()) {
         auto* container = node->GetData();
         if (container && container->IsOpen()) return true;
@@ -208,11 +222,35 @@ bool ActiveChoiceSession() {
     return manager && StandardChoiceMode() && !manager->IsDone && manager->Player == player && manager->Npc;
 }
 
+bool DialogInputAvailable() {
+    return handoff.State() != ChoiceHandoff::Phase::NativeOnly && !loadDepth && ogame && player
+        && screen && zrenderer && HasFocus() && !ogame->IsOnPause() && !OtherUiOwnsInput();
+}
+
 bool ChoiceContext(const zCViewDialogChoice* choice) {
-    return handoff.State() != ChoiceHandoff::Phase::NativeOnly && !loadDepth && manager && choice
-        && choice == manager->DlgChoice && choice != manager->DlgStatus && choice->ViewParent
-        && ogame && player && screen && zrenderer && HasFocus() && !ogame->IsOnPause() && !InventoryOwnsMouse()
+    return manager && choice && choice == manager->DlgChoice && choice != manager->DlgStatus
+        && choice->ViewParent && DialogInputAvailable()
         && (ActiveChoiceSession() || (StandardChoiceMode() && manager->IsDone && !manager->Player && !manager->Npc));
+}
+
+bool CanKeepPointer() {
+    return pointerSession && DialogInputAvailable() && ActiveChoiceSession() && !manager->IsWaitingForEnd
+        && (!manager->DlgChoice || manager->DlgChoice != manager->DlgStatus)
+        && pointerSession->owner == manager && pointerSession->world == ogame->GetGameWorld()
+        && pointerSession->hero == player && pointerSession->npc == manager->Npc;
+}
+
+bool SyncPointer(bool takingChoices) {
+    if (CanKeepPointer() && mouse.Prepare(takingChoices)) return true;
+    mouse.Leave();
+    return false;
+}
+
+void SuspendChoiceInput() {
+    InvalidateChoice();
+    // Native right-click/escape can skip speech. Keep the system pointer and restore the
+    // native mouse device during speech, while the callback filter still owns left clicks.
+    SyncPointer(false);
 }
 
 bool HasRows(const zCViewDialogChoice& view) {
@@ -411,11 +449,6 @@ void PaintChoice(const Frame& current, zCFont* font, float scale) {
     }
     zrenderer->SetAlphaBlendSource(alpha);
     view.text.DrawItems();
-    if (point) {
-        zrenderer->SetAlphaBlendSource(zRND_ALPHA_SOURCE_MATERIAL);
-        PaintCursor(*point);
-        zrenderer->SetAlphaBlendSource(alpha);
-    }
 }
 
 bool PrepareChoice(zCViewDialogChoice& view) {
@@ -423,8 +456,7 @@ bool PrepareChoice(zCViewDialogChoice& view) {
     const int ceiling = SubtitleCeiling();
     if (!frame || !SameSession(*frame, &view) || !SameChoices(*frame, view)
         || frame->generation != choiceGeneration || frame->subtitleCeiling != ceiling) {
-        ReleaseInput();
-        frame.reset();
+        DropFrame();
         std::vector<std::string> choices;
         choices.reserve(view.Choices);
         for (int i = 0; i < view.Choices; ++i) {
@@ -471,7 +503,7 @@ void __fastcall CollectOptions(Manager* self, void* edx) {
     collector = self;
     pendingInfo = nullptr;
     bindings.clear();
-    ReleaseInput();
+    SuspendChoiceInput();
     ++choiceGeneration;
     if (!handoff.OwnsUI()) TraceChoice("collect-infos", self);
     CollectHook(self, edx);
@@ -517,7 +549,7 @@ auto CollectSubchoicesHook = Union::CreateHook(SIGNATURE_OF(&Manager::CollectCho
     &CollectSubchoices, Union::HookType::Hook_Detours);
 int __fastcall CollectSubchoices(Manager* self, oCInfo* info) {
     manager = self;
-    ReleaseInput();
+    SuspendChoiceInput();
     ++choiceGeneration;
     if (!handoff.OwnsUI()) TraceChoice("collect-choices", self);
     return CollectSubchoicesHook(self, info);
@@ -548,7 +580,7 @@ void __fastcall AcceptInfo(Manager* self, oCInfo* info) {
         TraceChoice("auto-production-ended", self);
         goldRun.reset();
         ResetHandoff();
-        ReleaseInput();
+        SuspendChoiceInput();
         return;
     }
     const auto counters = ReadGoldCounters();
@@ -597,9 +629,10 @@ void __fastcall TrackManager(Manager* self, void* edx) {
     UpdateHook(self, edx);
     auto* choice = self->DlgChoice;
     if (frame && !CurrentFrame(choice)) {
-        if (ChoiceContext(choice) && SameView(*frame, choice)) ReleaseInput();
-        else ReleaseView();
+        if (ChoiceContext(choice) && SameView(*frame, choice)) InvalidateChoice();
+        else DropFrame();
     }
+    SyncPointer(CurrentFrame(choice));
     if (handoff.OwnsUI()) return;
     if (!HasFocus() && handoff.State() != ChoiceHandoff::Phase::NativeOnly) UseNativeUI("focus-loss");
     if (!ogame || ogame->GetGameWorld() != nativeWorld || player != nativePlayer
@@ -658,7 +691,9 @@ auto ExitInfoHook = Union::CreateHook(SIGNATURE_OF(&Manager::OnExit), &ExitInfoS
 void __fastcall ExitInfoSession(Manager* self, void* edx) {
     if (self == manager) {
         if (!goldRun && self->DlgChoice == submittedView) handoff.Confirm();
-        ReleaseInput();
+        InvalidateChoice();
+        pointerSession.reset();
+        mouse.Leave();
     }
     ExitInfoHook(self, edx);
 }
@@ -670,9 +705,21 @@ void __fastcall EndInfoSession(Manager* self, void* edx) {
     if (self == manager) {
         if (goldRun && !goldRun->executing) UseNativeUI("auto-termination");
         else if (!goldRun && handoff.State() != ChoiceHandoff::Phase::NativeOnly) ResetHandoff();
-        ReleaseInput();
+        InvalidateChoice();
+        pointerSession.reset();
+        mouse.Leave();
     }
     EndInfoHook(self, edx);
+}
+
+void __fastcall BeginTrade(Manager*, void*);
+auto TradeBeginHook = Union::CreateHook(SIGNATURE_OF(&Manager::OnTradeBegin), &BeginTrade, Union::HookType::Hook_Detours);
+void __fastcall BeginTrade(Manager* self, void* edx) {
+    if (self == manager) {
+        InvalidateChoice();
+        mouse.Leave();
+    }
+    TradeBeginHook(self, edx);
 }
 
 // Keep the native draw traversal and its opening/closing bookkeeping.
@@ -684,7 +731,7 @@ bool IsAutoChoiceView(const zCViewDraw* view) {
         && player == nativePlayer && ogame->GetGameWorld() == nativeWorld
         && manager->Player == player && manager->Npc == player && manager->Mode == Manager::INFO_MGR_MODE_INFO
         && !manager->IsDone && !manager->IsWaitingForEnd && player->GetInteractMob() == goldRun->mob
-        && !ogame->IsOnPause() && HasFocus() && !InventoryOwnsMouse() && IsGoldProduction(*player);
+        && !ogame->IsOnPause() && HasFocus() && !OtherUiOwnsInput() && IsGoldProduction(*player);
 }
 
 void __fastcall AdvanceChoiceFX(zCViewFX*, void*);
@@ -742,21 +789,28 @@ void DrawChoicePass(zCViewDraw* self, DrawNative native) {
     const bool closing = choice->TimeClose > 0 || manager->IsWaitingForClose || manager->IsWaitingForEnd;
     const bool previous = frame && SameView(*frame, choice);
     const bool supported = ActiveChoiceSession();
-    const bool fresh = supported && !closing && !manager->IsDone && HasRows(*choice);
+    const bool fresh = supported && !closing && HasRows(*choice);
     const bool paint = fresh ? PrepareChoice(*choice) && !frame->hidden : closing && previous && !frame->hidden;
     const bool knownEmpty = choice->Choices == 0 && choice->ListTextLines.GetNumInList() == 0
         && (closing || manager->IsWaitingForOpen || choice->TimeOpen > 0) && (previous || supported);
     const bool tail = previous && (closing || manager->IsDone || (!goldRun && frame && frame->hidden));
     if (!paint && !knownEmpty && !tail) {
-        ReleaseInput();
+        if (fresh || choice->Choices > 0) {
+            InvalidateChoice();
+            pointerSession.reset();
+            mouse.Leave();
+        }
         native();
         return;
     }
 
     const float scale = ChoiceScale(choice->TimeOpen, choice->DurationOpen,
                                     choice->TimeClose, choice->DurationClose, choice->HasClosed != 0);
+    if (paint && fresh && !CanKeepPointer()) {
+        pointerSession = PointerSession{manager, ogame->GetGameWorld(), player, manager->Npc};
+    }
     const bool interactive = paint && fresh && scale >= 1.0f && handoff.OwnsUI() && ReadyToChoose(*choice);
-    if (interactive && !mouse.Prepare()) {
+    if (interactive && !SyncPointer(true)) {
         UseNativeUI("mouse-unavailable");
         native();
         return;
@@ -767,10 +821,10 @@ void DrawChoicePass(zCViewDraw* self, DrawNative native) {
     drewChoice = true;
     if (paint && frame && scale > 0.0f) {
         frame->interactive = interactive && ReadyToChoose(*choice);
-        if (!frame->interactive) ReleaseInput();
+        if (!frame->interactive) SuspendChoiceInput();
         PaintChoice(*frame, choice->ViewFont.Font, scale);
     } else {
-        ReleaseInput();
+        SuspendChoiceInput();
     }
 }
 
@@ -797,7 +851,16 @@ void __fastcall GameRender(oCGame* game, void* edx) {
     RenderHook(game, edx);
     if (outer) {
         rendering = false;
-        if (!drewChoice) ReleaseInput();
+        if (!drewChoice) InvalidateChoice();
+        if (SyncPointer(CurrentFrame(manager ? manager->DlgChoice : nullptr))) {
+            if (const auto point = mouse.Position()) {
+                if (!visuals) visuals = std::make_unique<Visuals>();
+                const auto alpha = zrenderer->GetAlphaBlendSource();
+                zrenderer->SetAlphaBlendSource(zRND_ALPHA_SOURCE_MATERIAL);
+                PaintCursor(*point);
+                zrenderer->SetAlphaBlendSource(alpha);
+            }
+        }
     }
 }
 
@@ -805,7 +868,9 @@ int __cdecl DispatchInput(int);
 auto InputHook = Union::CreateHook(reinterpret_cast<void*>(0x007A5590), &DispatchInput, Union::HookType::Hook_Detours);
 int __cdecl DispatchInput(int key) {
     const int code = key & 0x7fff;
-    if (key == KEY_ESCAPE && (frame || !handoff.OwnsUI())) UseNativeUI("escape");
+    auto* choice = manager ? manager->DlgChoice : nullptr;
+    if (key == KEY_ESCAPE && (frame || pointerSession || !handoff.OwnsUI())
+        && (goldRun || !CanKeepPointer() || CurrentFrame(choice))) UseNativeUI("escape");
     if (goldRun && (key == KEY_RETURN || key == KEY_NUMPADENTER)) UseNativeUI("manual-enter");
     if ((key == KEY_RETURN || key == KEY_NUMPADENTER) && (frame || !handoff.OwnsUI()))
         TraceChoice("native-enter", manager);
@@ -814,10 +879,12 @@ int __cdecl DispatchInput(int key) {
         keyboardHighlight = true;
     }
     if (code == MOUSE_BUTTONLEFT || code == MOUSE_WHEELUP || code == MOUSE_WHEELDOWN) {
-        auto* choice = manager ? manager->DlgChoice : nullptr;
-        if (mouse.BlocksNative() || CurrentFrame(choice)
-            || (frame && ChoiceContext(choice) && SameView(*frame, choice) && !frame->interactive && !goldRun))
-            return TRUE;
+        if ((CanKeepPointer() && mouse.BlocksNative()) || CurrentFrame(choice)) return TRUE;
+        // A button already swallowed by the window hook still owns its matching release.
+        if (mouse.BlocksNative()) {
+            SyncPointer(false);
+            if (mouse.BlocksNative()) return TRUE;
+        }
         if (goldRun && key == MOUSE_BUTTONLEFT) UseNativeUI("native-manual-click");
     }
     return InputHook(key);
@@ -834,7 +901,7 @@ void SubmitChoice(zCViewDialogChoice& choice, int row) {
     submittedGeneration = choiceGeneration;
     handoff.Begin(GetTickCount64(), goldRun ? 8000 : 1500);
     TraceChoice(goldRun ? "auto-submit" : "manual-submit", manager, row);
-    ReleaseInput();
+    SuspendChoiceInput();
     const int handled = choice.HandleEvent(KEY_RETURN);
     if (goldRun && handled) goldRun->accepted = true;
     TraceChoice(goldRun ? "auto-return" : "manual-return", manager, handled);
@@ -862,31 +929,26 @@ void ClickChoice(zCViewDialogChoice& choice, Point point) {
 void __cdecl PollChoice();
 auto PollHook = Union::CreateHook(reinterpret_cast<void*>(0x007A55C0), &PollChoice, Union::HookType::Hook_Detours);
 void __cdecl PollChoice() {
-    auto* choice = manager ? manager->DlgChoice : nullptr;
-    const bool signaled = mouse.TakeFocusLoss();
-    const bool lostFocus = !HasFocus();
-    if (signaled && !lostFocus && (frame || !handoff.OwnsUI()))
-        TraceChoice("activation-not-foreground-loss", manager);
-    if (!CurrentFrame(choice) || lostFocus) {
-        if (lostFocus && (frame || handoff.State() == ChoiceHandoff::Phase::Pending || handoff.State() == ChoiceHandoff::Phase::Confirmed)) UseNativeUI("focus-loss");
-        mouse.Leave();
-    } else {
-        mouse.Prepare();
-    }
+    const auto sync = [] {
+        auto* choice = manager ? manager->DlgChoice : nullptr;
+        const bool signaled = mouse.TakeFocusLoss();
+        if (!HasFocus() && (frame || pointerSession || handoff.State() == ChoiceHandoff::Phase::Pending
+                           || handoff.State() == ChoiceHandoff::Phase::Confirmed)) {
+            UseNativeUI("focus-loss");
+        } else if (signaled && (frame || pointerSession || !handoff.OwnsUI())) {
+            TraceChoice("activation-not-foreground-loss", manager);
+        }
+        SyncPointer(CurrentFrame(choice));
+    };
+    sync();
     PollHook();
     mouse.AfterNativePoll();
+    sync();
 
-    choice = manager ? manager->DlgChoice : nullptr;
-    mouse.TakeFocusLoss();
-    if (!HasFocus()) {
-        if (frame || handoff.State() == ChoiceHandoff::Phase::Pending || handoff.State() == ChoiceHandoff::Phase::Confirmed)
-            UseNativeUI("focus-loss");
-        mouse.Leave();
-        return;
-    }
-    if (!CurrentFrame(choice)) return;
+    if (!mouse.IsActive()) return;
     const auto actions = mouse.Take();
-    if (!ReadyToChoose(*choice)) return;
+    auto* choice = manager ? manager->DlgChoice : nullptr;
+    if (!CurrentFrame(choice)) return;
     // Resolve the click against the last painted frame, before applying wheel movement.
     if (actions.click) {
         ClickChoice(*choice, *actions.click);
