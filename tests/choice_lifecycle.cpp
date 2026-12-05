@@ -19,7 +19,7 @@ template<class T> auto CreateHook(void*, T, HookType) {return Hook<T>{};}
 }
 namespace mock {
 constexpr int FALSE=0,TRUE=1,GA_ROOT=1,VK_LBUTTON=2,CURSOR_SHOWING=1;
-constexpr int KEY_ESCAPE=1,KEY_RETURN=28,KEY_NUMPADENTER=156,
+constexpr int KEY_ESCAPE=1,KEY_RETURN=28,KEY_NUMPADENTER=156,KEY_UP=200,KEY_DOWN=208,KEY_LEFT=203,KEY_RIGHT=205,
     MOUSE_BUTTONLEFT=522,MOUSE_WHEELUP=518,MOUSE_WHEELDOWN=519;
 constexpr int zPAR_TYPE_INT=2,zPAR_TYPE_STRING=3,zPAR_TYPE_FUNC=5,zPAR_FLAG_CONST=1,zPAR_FLAG_CLASSVAR=4;
 constexpr int zRND_ALPHA_FUNC_BLEND=1,zRND_ALPHA_SOURCE_MATERIAL=2;
@@ -29,6 +29,9 @@ struct POINT{int x,y;};
 struct RECT{int left,top,right,bottom;};
 struct CURSORINFO{unsigned cbSize,flags;void* hCursor;};
 bool focus=true, down=false;
+std::uint64_t now=0;
+std::uint64_t GetTickCount64(){return now;}
+int nativeHandlers=0;
 POINT cursor{};
 HWND hWndApp=reinterpret_cast<HWND>(1);
 HWND GetForegroundWindow(){return focus?hWndApp:nullptr;}
@@ -93,8 +96,9 @@ struct zCViewDialogChoice : zCViewPrint {
     int IsActive(){return !IsDone;}
     int HasFinished(){return IsDone;}
     int GetEnableHandleEvent(){return !IsDone;}
-    void Select(int index){assert(index>=0&&index<Choices);ChoiceSelected=index;}
-    int HandleEvent(int key){if(key==KEY_RETURN){IsDone=1;return 1;}return 0;}
+    bool selectRefused=false, inputRefused=false;
+    void Select(int index){assert(index>=0&&index<Choices);if(!selectRefused) ChoiceSelected=index;}
+    int HandleEvent(int key){if(key==KEY_RETURN){++nativeHandlers;if(inputRefused)return 0;IsDone=1;return 1;}return 0;}
     void AddChoice(zSTRING&,int){}
 };
 struct zCMenu { static void* GetActive(){return nullptr;} };
@@ -121,6 +125,7 @@ struct oCInfo {
     zSTRING& GetText(){return pd.description;}
     void Info(){}
 };
+struct oCInfoChoice {};
 struct oCInfoManager{
     oCInfo* GetInfoUnimportant(oCNpc*,oCNpc*,int){return nullptr;}
 };
@@ -136,6 +141,7 @@ struct oCInformationManager {
     void Update(){}
     void OnTermination(){}
     void OnInfo(oCInfo*){}
+    void OnChoice(oCInfoChoice*){}
 } nativeManager;
 struct oCGame{
     enum{GAME_VIEW_CONVERSATION,GAME_VIEW_AMBIENT,GAME_VIEW_CINEMA};
@@ -177,71 +183,57 @@ bool HasFocus(void*) { return mock::focus; }
 #include "Plugin.ipp"
 
 using namespace mock;
-int nativeTextures=0, nativeTexts=0, originalKeys=0, digs=0, exhausted=0, skill=0, exits=0;
-int reserve=2;
-bool drawVisible=true;
+
+int nativeTextures=0, nativeTexts=0, nativeLeft=0, nativeEsc=0, nativeArrows=0;
+int digs=0, skill=0, exits=0;
 zCViewDialogChoice views[2];
 NativeLine lines[3];
 oCInfo options[3];
-oCInfoManager rawManager;
-std::array<int,3> rows{0,1,2};
-int activeView=0;
 
 void Render() { GameRender(ogame, nullptr); }
 void Tick() { TrackManager(&nativeManager, nullptr); }
 auto& View() { return *nativeManager.DlgChoice; }
-void MovePointer(G2Interactions::Box box) {
-    cursor={box.x+1,box.y+1};
-}
+
 void ClickAt(G2Interactions::Box box) {
-    MovePointer(box);
-    mouse.Inject({cursor.x,cursor.y});
+    mouse.Inject({box.x + 1, box.y + 1});
     PollChoice();
     assert(DispatchInput(MOUSE_BUTTONLEFT | 0x8000) == TRUE);
     mouse.Release();
 }
+
 void OpenMine() {
+    { const LoadScope load; }
     nativeManager.Npc = &hero;
-    nativeManager.IsDone = 0;
-    nativeManager.IsWaitingForSelection = 0;
-    nativeManager.IsWaitingForClose = 0;
-    nativeManager.IsWaitingForOpen = 1;
-    hero.mob = &vein;
-    parser->symbols["PLAYER_MOBSI_PRODUCTION"].value = 17;
-    View().HasOpened = 0;
-    CollectOptions(&nativeManager,nullptr);
-}
-void Ready() {
+    nativeManager.IsDone = nativeManager.IsWaitingForClose = 0;
     nativeManager.IsWaitingForSelection = 1;
     nativeManager.IsWaitingForOpen = 0;
+    nativeManager.DlgChoice = &views[0];
     View().HasOpened = 1;
+    View().IsDone = 0;
+    View().selectRefused = View().inputRefused = false;
+    hero.mob = &vein;
+    parser->symbols["PLAYER_MOBSI_PRODUCTION"].value = 17;
+    CollectOptions(&nativeManager, nullptr);
     Render();
     assert(frame);
 }
 
+void NativeExit() {
+    const int before = nativeEsc;
+    assert(DispatchInput(KEY_ESCAPE) == 1);
+    assert(nativeEsc == before + 1 && !frame && !mouse.IsActive());
+    PollChoice(); // Drain the captured press before testing a fresh native click.
+    const int beforeLeft = nativeLeft;
+    DispatchInput(MOUSE_BUTTONLEFT);
+    assert(nativeLeft == beforeLeft + 1);
+}
+
 int main() {
-    // Synthetic bytecode, just sufficient to exercise the production fingerprint gate.
-    std::vector<unsigned char> data(2400000);
-    const auto set = [&](const Fingerprint& f, std::array<unsigned char,5> tail) {
-        std::copy(tail.begin(),tail.end(),data.begin()+f.offset+f.length-5);
-        parser->symbols[f.symbol]={zPAR_TYPE_FUNC,1,f.offset,zPAR_FLAG_CONST,{}};
-    };
-    const auto& gold = ores[1];
-    set(gold.open,{117,45,0,216,153});
-    set(gold.action,{66,194,1,68,0});
-    set(gold.vein,{244,93,0,94,210});
-    set({"B_ENDPRODUCTIONDIALOG",1710213,49,0x95711dbau},{145,250,1,82,207});
-    parser->stack={data.data(),static_cast<int>(data.size())};
     parser->symbols["DIALOG_ENDE"]={zPAR_TYPE_STRING,1,0,zPAR_FLAG_CONST,zSTRING("Leave")};
     parser->symbols["PLAYER_MOBSI_PRODUCTION"]={zPAR_TYPE_INT,1,0,0,{}};
     parser->symbols["MOBSI_GOLDHACKEN"]={zPAR_TYPE_INT,1,17,zPAR_FLAG_CONST,{}};
-    parser->ids["PC_GOLDHACKEN_ADDON_HOUR"]=1;
-    parser->ids["PC_GOLDHACKEN_ADDON_HOUR_INFO"]=111;
-    nativeManager.DlgChoice=&views[0];
     options[0].pd.description=zSTRING("Chance");
     options[1].pd.description=zSTRING("Dig");
-    options[1].instance=1;
-    options[1].pd.information=111;
     options[2].pd.description=zSTRING("Leave");
     NativeTextureHook.ptr=[](zCViewDraw*,void*){++nativeTextures;};
     NativeTextHook.ptr=[](zCViewDialogChoice*,void*){++nativeTexts;};
@@ -249,124 +241,101 @@ int main() {
         PaintNativeTexture(&View(),nullptr);
         PaintNativeText(&View(),nullptr);
     };
-    DrawHook.ptr=[](zCViewDraw*,void*){ BlitChoice(&View(),nullptr); };
-    InputHook.ptr=[](int){++originalKeys;return 0;};
-    PollHook.ptr=[](){assert(DispatchInput(MOUSE_BUTTONLEFT)==TRUE);};
-    RenderHook.ptr=[](oCGame*,void*){if(drawVisible) DrawChoice(&View(),nullptr);};
-    ReadOptionHook.ptr=[](oCInfoManager*,void*,oCNpc*,oCNpc*,int i){return &options[rows[i]];};
-    AddOptionHook.ptr=[](zCViewDialogChoice* view,zSTRING& text,int){
-        auto& line=lines[view->Choices++];
-        line.Text=text;
-        view->ListTextLines.push_back(&line);
+    DrawHook.ptr=[](zCViewDraw*,void*){BlitChoice(&View(),nullptr);};
+    InputHook.ptr=[](int key){
+        if (key==KEY_ESCAPE) { ++nativeEsc; View().IsDone=0; return 1; }
+        if (key==KEY_UP) ++nativeArrows;
+        if (key==MOUSE_BUTTONLEFT) ++nativeLeft;
+        return 0;
     };
-    CollectHook.ptr=[](Manager* m,void*){
+    PollHook.ptr=[](){};
+    RenderHook.ptr=[](oCGame*,void*){DrawChoice(&View(),nullptr);};
+    CollectHook.ptr=[](Manager*,void*){
         View().ListTextLines.clear();
-        View().Choices=0;
+        View().Choices=3;
         for(int i=0;i<3;i++){
-            auto* info=ReadOption(&rawManager,nullptr,m->Npc,m->Player,i);
-            AddOption(&View(),info->pd.description,0);
+            lines[i].Text=options[i].pd.description;
+            View().ListTextLines.push_back(&lines[i]);
         }
     };
     AcceptInfoHook.ptr=[](Manager*,oCInfo* info){
-        if(info==&options[0]) ++skill;
-        else if(info==&options[2]) ++exits;
-        else if(reserve>0) {--reserve;++digs;}
-        else {
-            ++exhausted;
-            parser->symbols["PLAYER_MOBSI_PRODUCTION"].value=0;
-            nativeManager.IsDone=1;
-        }
+        if (info==&options[0]) ++skill;
+        else if (info==&options[1]) ++digs;
+        else if (info==&options[2]) ++exits;
     };
     EndInfoHook.ptr=[](Manager*,void*){};
-    UpdateHook.ptr=[](Manager* m,void*){
-        if(View().IsDone) {
-            AcceptInfo(m,&options[rows[View().ChoiceSelected]]);
-            View().IsDone=0;
-            m->IsWaitingForSelection=0;
-            m->IsWaitingForClose=1;
-            m->IsDone=1; // Transient manager reset.
-        }
-    };
-    auto rebuild = [] {
-        drawVisible=false;
-        EndInfoSession(&nativeManager,nullptr);
-        Render();
-        assert(!frame);
-        activeView=1-activeView;
-        nativeManager.DlgChoice=&views[activeView];
+    UpdateHook.ptr=[](Manager*,void*){};
+    auto complete = [&] {
+        assert(View().IsDone);
+        AcceptInfo(&nativeManager,&options[View().ChoiceSelected]);
         View().IsDone=0;
-        nativeManager.IsDone=0;
-        nativeManager.IsWaitingForClose=0;
-        nativeManager.Npc=&hero;
-        rows={1,0,2}; // Native order can change with the new view.
-        drawVisible=true;
-        nativeManager.IsWaitingForOpen=1;
-        View().HasOpened=0;
-        CollectOptions(&nativeManager,nullptr);
-        Render();
-        assert(frame);
-        Ready();
+        Tick();
     };
 
-    Tick();
-    CollectOptions(&nativeManager,nullptr);
-    Render();
-    assert(frame && !frame->panel.miningTab.w);
-    View().Select(1);
-    ClickAt(frame->panel.Row(2)); // NPC: hit row, not keyboard-selected row.
-    Tick();
-    assert(exits==1 && digs==0);
     OpenMine();
+    auto row=frame->panel.Row(2);
+    View().Select(1);
+    cursor={row.x+1,row.y+1};
     Render();
-    assert(frame && nativeTextures==0 && nativeTexts==0);
-    ClickAt(frame->panel.Row(1)); // Intro never dispatches action.
-    assert(!View().IsDone);
-    Ready();
-
+    assert(!keyboardHighlight && !exits && !digs);
+    DispatchInput(KEY_UP);
+    Render();
+    assert(keyboardHighlight && nativeArrows==1);
+    ClickAt(row);
+    assert(!frame && !mouse.IsActive());
+    complete();
+    assert(exits==1 && digs==0);
+    Render();
     View().Select(1);
-    ClickAt(frame->panel.Row(2)); // Leave with Dig still selected.
-    Tick();
-    assert(exits==2 && digs==0);
-    nativeManager.IsWaitingForClose=0;
-    nativeManager.IsDone=0;
-    Ready();
-    View().Select(1);
-    ClickAt(frame->panel.Row(0)); // Check skill with Dig still selected.
-    Tick();
+    ClickAt(frame->panel.Row(0));
+    complete();
     assert(skill==1 && digs==0);
-    rebuild();
-
-    View().Select(1); // The rebuilt row 1 is Check skill.
-    MovePointer(frame->panel.miningTab);
     Render();
-    assert(skill==1 && !mining.Active());
-    ClickAt(frame->panel.miningTab);
-    assert(mining.Active() && View().IsDone && View().ChoiceSelected==0);
-    assert(DispatchInput(MOUSE_BUTTONLEFT | 0x8000)==1 && skill==1);
-    Tick();
+    ClickAt(frame->panel.Row(1));
+    complete();
     assert(digs==1);
-    rebuild();
-    assert(mining.Active() && nativeTextures==0 && nativeTexts==0);
-    PollChoice();
-    Tick();
-    assert(digs==2 && skill==1);
-    rebuild();
-    PollChoice(); Tick();
-    assert(digs==2 && exhausted==1 && !mining.Active());
-    Render();
-    assert(!frame && nativeTextures==1 && nativeTexts==1);
 
-    reserve=2;
-    OpenMine(); Ready(); ClickAt(frame->panel.miningTab);
-    Tick(); rebuild();
-    ClickAt(frame->panel.miningTab); // Stop instead of another mine action.
-    assert(!mining.Active() && !View().IsDone);
-    ClickAt(frame->panel.Row(0)); Tick();
-    assert(!mining.Active() && digs==4);
-    rebuild();
-    const auto edge=frame->panel.frame;
-    ClickAt({edge.x, edge.Bottom()-2, 1, 1});
-    assert(!View().IsDone);
-    assert(DispatchInput(KEY_RETURN)==0 && originalKeys==1);
-    { const LoadScope load; assert(!frame && !mining.Active()); }
+    // Reproduce the reported shape: selection appears accepted, yet the callback never fires.
+    OpenMine();
+    ClickAt(frame->panel.Row(1));
+    assert(handoff.State()==ChoiceHandoff::Phase::Pending && View().IsDone);
+    assert(!frame && !mouse.IsActive());
+    now+=1600;
+    Tick(); Render();
+    assert(handoff.State()==ChoiceHandoff::Phase::NativeOnly && !frame && nativeTextures>0);
+    const int handledBefore=nativeHandlers;
+    NativeExit();
+    assert(digs==1 && nativeHandlers==handledBefore);
+
+    // Refused selection and refused Enter both hand off immediately.
+    OpenMine();
+    View().Select(0);
+    View().selectRefused=true;
+    ClickAt(frame->panel.Row(2));
+    assert(!View().IsDone && handoff.State()==ChoiceHandoff::Phase::NativeOnly);
+    NativeExit();
+    OpenMine();
+    View().inputRefused=true;
+    ClickAt(frame->panel.Row(1));
+    assert(!View().IsDone && handoff.State()==ChoiceHandoff::Phase::NativeOnly);
+    NativeExit();
+
+    // Unexpected view change must leave subsequent clicks to the replacement native view.
+    OpenMine();
+    ClickAt(frame->panel.Row(1));
+    nativeManager.DlgChoice=&views[1];
+    CollectOptions(&nativeManager,nullptr);
+    Tick(); Render();
+    assert(!frame && !mouse.IsActive());
+    NativeExit();
+
+    // Callback arrived but the manager never returned to a ready selection.
+    OpenMine();
+    ClickAt(frame->panel.Row(1));
+    AcceptInfo(&nativeManager,&options[1]);
+    nativeManager.IsWaitingForScript=1;
+    now+=1600;
+    Tick(); Render();
+    assert(handoff.State()==ChoiceHandoff::Phase::NativeOnly && !mouse.IsActive());
+    NativeExit();
 }

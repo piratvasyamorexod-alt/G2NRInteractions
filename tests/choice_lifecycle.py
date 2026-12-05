@@ -8,6 +8,7 @@ with TemporaryDirectory() as output:
     directory = Path(output)
     adapter = (root / "src/Plugin.ipp").read_text()
     adapter = adapter.replace('#include "mouse_win32.hpp"', '')
+    adapter = adapter.replace('#include "choice_trace.hpp"', 'void TraceChoice(const char*, const Manager*, int = -1) {}')
     adapter = adapter.replace('#include "choice_mouse.hpp"', r'''
 class ChoiceMouse {
     bool active=false, ownPress=false, release=false;
@@ -17,6 +18,7 @@ public:
     void Leave(bool=false){active=false;queued.reset();}
     bool TakeFocusLoss(){return false;}
     bool BlocksNative()const{return active||ownPress;}
+    bool IsActive()const{return active;}
     void AfterNativePoll(){if(release) ownPress=release=false;}
     std::optional<Point> Position()const{return active?std::optional<Point>{{cursor.x,cursor.y}}:std::nullopt;}
     struct Actions {std::optional<Point> click,wheelAt;int wheel;};

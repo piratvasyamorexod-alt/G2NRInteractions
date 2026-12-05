@@ -6,7 +6,7 @@ $template = Join-Path $Workspace "union-plugin-template"
 $templateCommit = "42a8a0cb61a5390696cdbcfe1a918c9e1b25b6f8"
 $build = Join-Path $Workspace "compiled"
 $release = Join-Path $root "release"
-$pluginVersion = "0.1.1.0"
+$pluginVersion = "0.1.2.0"
 New-Item -ItemType Directory -Force -Path $Workspace, $release | Out-Null
 function Check($msg) { if ($LASTEXITCODE -ne 0) { throw "$msg (code $LASTEXITCODE)" } }
 if (!(Test-Path (Join-Path $template ".git"))) {
@@ -22,7 +22,7 @@ git -C $template checkout --detach --force $templateCommit
 Check "Failed to select pinned Union template"
 git -C $template submodule update --init --recursive
 Check "Failed to fetch Union dependencies"
-foreach ($source in @("Plugin.ipp", "choice_panel.hpp", "mining.hpp", "mouse_win32.hpp", "choice_mouse.hpp", "inventory_cursor.cur", "inventory_cursor.rc")) {
+foreach ($source in @("Plugin.ipp", "choice_panel.hpp", "choice_handoff.hpp", "choice_trace.hpp", "mouse_win32.hpp", "choice_mouse.hpp", "inventory_cursor.cur", "inventory_cursor.rc")) {
   Copy-Item (Join-Path $root "src/$source") (Join-Path $template "src/$source") -Force
 }
 $textureDir = Join-Path $template "vdf/_Work/Data/Textures/_Compiled"
