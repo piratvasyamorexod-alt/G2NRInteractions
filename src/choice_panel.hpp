@@ -1,0 +1,148 @@
+#pragma once
+
+#include <algorithm>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace G2Interactions {
+
+struct Point { int x, y; };
+struct Box {
+    int x = 0, y = 0, w = 0, h = 0;
+    int Right() const { return x + w; }
+    int Bottom() const { return y + h; }
+    bool Contains(Point p) const { return x <= p.x && p.x < Right() && y <= p.y && p.y < Bottom(); }
+};
+
+struct Line { int choice; std::string text; };
+
+struct Panel {
+    Box frame, close, miningTab;
+    int padding = 0, rowHeight = 0, capacity = 0;
+    int offset = 0, exit = -1;
+    std::vector<Line> lines;
+
+    int MaxOffset() const { return (std::max)(0, static_cast<int>(lines.size()) - capacity); }
+
+    Box Row(int visible) const {
+        return {frame.x + padding, frame.y + padding + visible * rowHeight,
+                frame.w - 2 * padding - 12 - (exit >= 0 ? rowHeight : 0), rowHeight};
+    }
+
+    std::optional<int> Hit(Point point) const {
+        if (exit >= 0 && close.Contains(point)) return exit;
+        for (int i = 0; i < capacity && offset + i < static_cast<int>(lines.size()); ++i) {
+            if (Row(i).Contains(point)) return lines[offset + i].choice;
+        }
+        return std::nullopt;
+    }
+
+    void Follow(int selected) {
+        const auto first = std::find_if(lines.begin(), lines.end(), [selected](const auto& line) {
+            return line.choice == selected;
+        });
+        if (first == lines.end()) return;
+        const int index = static_cast<int>(first - lines.begin());
+        if (index < offset || index >= offset + capacity) offset = (std::min)(index, MaxOffset());
+    }
+};
+
+inline bool IsMiningScript(std::string_view input) {
+    constexpr std::string_view states[]{
+        "GOLDHACKEN", "ERZHACKEN", "EISENERZHACKEN", "ROTESERZHACKEN", "SCHWARZESERZHACKEN"
+    };
+    for (auto state : states) {
+        if (state.size() != input.size()) continue;
+        if (std::equal(state.begin(), state.end(), input.begin(), [](char upper, char value) {
+            if (value >= 'a' && value <= 'z') value -= 'a' - 'A';
+            return upper == value;
+        })) return true;
+    }
+    return false;
+}
+
+inline int ExitIndex(const std::vector<std::string>& choices, int nativeBye, std::string_view descriptor) {
+    if (nativeBye < 0 || nativeBye >= static_cast<int>(choices.size()) || descriptor.empty()
+        || choices[nativeBye] != descriptor) return -1;
+    return std::count(choices.begin(), choices.end(), descriptor) == 1 ? nativeBye : -1;
+}
+
+template<class Measure>
+std::optional<Panel> BuildPanel(int width, int height, int fontHeight,
+                                const std::vector<std::string>& choices, int exit, Measure measure,
+                                int miningTabTextWidth = 0) {
+    if (width < 400 || height < 300 || fontHeight < 6 || fontHeight > 64 || choices.empty()) return std::nullopt;
+    Panel panel;
+    panel.exit = exit;
+    panel.padding = std::clamp(height / 100, 8, 15);
+    panel.rowHeight = fontHeight + 5;
+    const int panelWidth = std::clamp(width * 3 / 5, 340, 820);
+    const int textWidth = panelWidth - 2 * panel.padding - 22 - (exit >= 0 ? panel.rowHeight : 0);
+    for (int choice = 0; choice < static_cast<int>(choices.size()); ++choice) {
+        auto remaining = std::string_view(choices[choice]);
+        if (remaining.empty()) return std::nullopt;
+        while (!remaining.empty()) {
+            const auto nl = remaining.find_first_of("\r\n");
+            const auto paragraph = remaining.substr(0, nl);
+            std::size_t next = 0;
+            while (next < paragraph.size() && measure(paragraph.substr(0, next + 1)) <= textWidth) ++next;
+            if (next < paragraph.size()) {
+                const auto space = paragraph.substr(0, next).find_last_of(' ');
+                if (space != paragraph.npos && space > 0) next = space;
+                if (!next) return std::nullopt;
+            }
+            panel.lines.push_back({choice, std::string(paragraph.substr(0, next))});
+            if (next == paragraph.size() && nl != remaining.npos) {
+                const bool crlf = remaining[nl] == '\r' && nl + 1 < remaining.size() && remaining[nl + 1] == '\n';
+                remaining.remove_prefix(next + (crlf ? 2 : 1));
+            } else {
+                remaining.remove_prefix(next);
+                while (!remaining.empty() && remaining.front() == ' ') remaining.remove_prefix(1);
+            }
+        }
+    }
+
+    // Above the maximum hotbar footprint, with room for HUD and safe edges.
+    const int floor = height - (std::clamp(height / 18, 35, 72) + std::clamp(height / 60, 8, 28) + 32);
+    const int tabHeight = miningTabTextWidth > 0 ? panel.rowHeight + 4 : 0;
+    panel.capacity = (std::min)({static_cast<int>(panel.lines.size()), 9,
+                                ((std::min)(height / 3, floor - height / 2)
+                                 - 2 * panel.padding - tabHeight) / panel.rowHeight});
+    if (panel.capacity < 2 && static_cast<int>(panel.lines.size()) > panel.capacity) return std::nullopt;
+    if (panel.capacity <= 0) return std::nullopt;
+    const int panelHeight = panel.capacity * panel.rowHeight + 2 * panel.padding;
+    panel.frame = {(width - panelWidth) / 2, floor - panelHeight, panelWidth, panelHeight};
+    if (exit >= 0) {
+        panel.close = {panel.frame.Right() - panel.padding - panel.rowHeight,
+                       panel.frame.y + panel.padding, panel.rowHeight, panel.rowHeight};
+    }
+    if (tabHeight && miningTabTextWidth + 24 <= panel.frame.w - 24)
+        panel.miningTab = {panel.frame.x + 12, panel.frame.y - tabHeight + 1,
+                           miningTabTextWidth + 24, tabHeight};
+    return panel;
+}
+
+class ClickLatch {
+    bool consumed = false;
+
+public:
+    void Poll(bool buttonDown) {
+        if (!buttonDown) consumed = false;
+    }
+
+    void SuppressHeld(bool buttonDown) {
+        consumed |= buttonDown;
+    }
+
+    bool Blocks() const { return consumed; }
+
+    bool Press() {
+        if (consumed) return false;
+        consumed = true;
+        return true;
+    }
+};
+
+} // namespace G2Interactions
