@@ -521,6 +521,8 @@ int main() {
     const auto fullTab=frame->panel.miningTab;
     const int firstGoldTextures=nativeTextures;
     const int firstGoldHandlers=nativeHandlers;
+    ReleaseView();
+    CollectOptions(&nativeManager,nullptr);
     Render();
     assert(frame->panel.miningTab.w > 0 && !frame->interactive && !mouse.IsActive());
     assert(drawnBoxes.front()[2] == fullPanel.w / 2 && nativeTextures == firstGoldTextures);
