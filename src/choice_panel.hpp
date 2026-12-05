@@ -19,6 +19,28 @@ struct Box {
     bool Contains(Point p) const { return x <= p.x && p.x < Right() && y <= p.y && p.y < Bottom(); }
 };
 
+// The native zoom offsets both corners toward the center of the original rectangle.
+struct ChoiceZoom {
+    Box anchor;
+    float scale = 1.0f;
+
+    Box Apply(Box box) const {
+        if (scale >= 1.0f) return box;
+        const int centerX = anchor.x + anchor.w / 2;
+        const int centerY = anchor.y + anchor.h / 2;
+        const auto x = [&](int value) { return centerX + static_cast<int>((value - centerX) * scale); };
+        const auto y = [&](int value) { return centerY + static_cast<int>((value - centerY) * scale); };
+        const int left = x(box.x), top = y(box.y);
+        return {left, top, x(box.Right()) - left, y(box.Bottom()) - top};
+    }
+};
+
+inline float ChoiceScale(float opening, float openDuration, float closing, float closeDuration, bool closed) {
+    if (opening > 0) return openDuration > 0 ? std::clamp(opening / openDuration, 0.0f, 1.0f) : 1.0f;
+    if (closing > 0) return closeDuration > 0 ? 1.0f - std::clamp(closing / closeDuration, 0.0f, 1.0f) : 0.0f;
+    return closed ? 0.0f : 1.0f;
+}
+
 struct Line { int choice; std::string text; };
 
 enum class HighlightControl { None, Close, Mining };

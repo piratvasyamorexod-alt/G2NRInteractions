@@ -58,6 +58,8 @@ struct zCFont{
     int GetFontX(const zSTRING& value){return value.Length()*9;}
     int GetFontY(){return 16;}
 } font;
+std::vector<std::array<int,4>> drawnBoxes;
+std::vector<std::string> drawnLabels;
 struct zCView{
     zCView* owner{};
     void* backTex{};
@@ -73,8 +75,8 @@ struct zCView{
     void SetAlphaBlendFunc(int){}
     void SetTransparency(int){}
     void SetColor(zCOLOR){}
-    void Blit(){}
-    void CreateText(int,int,const zSTRING&,float,zCOLOR&,int,int){}
+    void Blit(){drawnBoxes.push_back({pposx,pposy,psizex,psizey});}
+    void CreateText(int,int,const zSTRING& label,float,zCOLOR&,int,int){drawnLabels.push_back(label.text);}
     void SetFont(zCFont*){}
     void ClrPrintwin(){}
     void DrawItems(){}
@@ -146,6 +148,8 @@ struct oCInformationManager {
     void CollectInfos(){}
     void Update(){}
     void OnTermination(){}
+    void OnExit(){}
+    void SetNpc(oCNpc*){}
     void OnInfo(oCInfo*){}
     void OnChoice(oCInfoChoice*){}
 } nativeManager;
@@ -198,7 +202,11 @@ oCInfo options[3];
 int simulatedReserve=3;
 oCInfoManager infoManager;
 
-void Render() { GameRender(ogame, nullptr); }
+void Render() {
+    drawnBoxes.clear();
+    drawnLabels.clear();
+    GameRender(ogame, nullptr);
+}
 void Tick() { TrackManager(&nativeManager, nullptr); }
 auto& View() { return *nativeManager.DlgChoice; }
 
@@ -211,9 +219,10 @@ void ClickAt(G2Interactions::Box box) {
 
 void OpenMine() {
     focus = true;
-    nativeManager.IsWaitingForScript = 0;
-    { const LoadScope load; }
-    nativeManager.Npc = &hero;
+    nativeManager.IsWaitingForScript = nativeManager.IsWaitingForEnd = 0;
+    nativeManager.IsDone = 1;
+    StartInfoSession(&nativeManager, &hero);
+    nativeManager.Mode = Manager::INFO_MGR_MODE_INFO;
     nativeManager.IsDone = nativeManager.IsWaitingForClose = 0;
     nativeManager.IsWaitingForSelection = 1;
     nativeManager.IsWaitingForOpen = 0;
@@ -223,6 +232,7 @@ void OpenMine() {
     View().TimeOpen = View().TimeClose = 0;
     View().IsDone = 0;
     View().selectRefused = View().inputRefused = false;
+    vein.ready = true;
     hero.mob = &vein;
     parser->symbols["PLAYER_MOBSI_PRODUCTION"].value = 17;
     CollectOptions(&nativeManager, nullptr);
@@ -291,7 +301,8 @@ int main() {
     DrawHook.ptr=[](zCViewDraw*,void*){BlitChoice(&View(),nullptr);};
     InputHook.ptr=[](int key){
         if (key==KEY_ESCAPE) { ++nativeEsc; View().IsDone=0; return 1; }
-        if (key==KEY_UP) ++nativeArrows;
+        if (key==KEY_RETURN && View().IsActive()) return View().HandleEvent(key);
+        if (key==KEY_UP) { ++nativeArrows; View().Select((std::max)(0,View().ChoiceSelected-1)); }
         if (key==MOUSE_BUTTONLEFT) ++nativeLeft;
         return 0;
     };
@@ -323,7 +334,13 @@ int main() {
         }
         else if (info==&options[2]) ++exits;
     };
-    EndInfoHook.ptr=[](Manager*,void*){};
+    SetNpcHook.ptr=[](Manager* m, oCNpc* target){m->Npc=target; m->Player=&hero;};
+    ExitInfoHook.ptr=[](Manager* m,void*){m->IsWaitingForEnd=1;};
+    EndInfoHook.ptr=[](Manager* m,void*){
+        m->IsDone=1;
+        m->IsWaitingForEnd=0;
+        m->Npc=m->Player=nullptr;
+    };
     UpdateHook.ptr=[](Manager*,void*){};
     auto complete = [&] {
         assert(View().IsDone);
@@ -343,7 +360,7 @@ int main() {
     Render();
     assert(keyboardHighlight && nativeArrows==1);
     ClickAt(row);
-    assert(!frame && !mouse.IsActive());
+    assert(frame && !frame->interactive && !mouse.IsActive());
     complete();
     assert(exits==1 && digs==0);
     Render();
@@ -360,7 +377,7 @@ int main() {
     OpenMine();
     ClickAt(frame->panel.Row(1));
     assert(handoff.State()==ChoiceHandoff::Phase::Pending && View().IsDone);
-    assert(!frame && !mouse.IsActive());
+    assert(frame && !frame->interactive && !mouse.IsActive());
     now+=1600;
     Tick(); Render();
     assert(handoff.State()==ChoiceHandoff::Phase::NativeOnly && !frame && nativeTextures>0);
@@ -390,14 +407,14 @@ int main() {
     assert(!frame && !mouse.IsActive());
     NativeExit();
 
-    // Callback arrived but the manager never returned to a ready selection.
+    // A native callback can begin a legitimate script longer than the submission deadline.
     OpenMine();
     ClickAt(frame->panel.Row(1));
     AcceptInfo(&nativeManager,&options[1]);
     nativeManager.IsWaitingForScript=1;
     now+=1600;
     Tick(); Render();
-    assert(handoff.State()==ChoiceHandoff::Phase::NativeOnly && !mouse.IsActive());
+    assert(handoff.State()==ChoiceHandoff::Phase::Confirmed && !mouse.IsActive());
     NativeExit();
     // Native acceptance, inactive-window signal while foreground remains the game,
     // a busy recollection, and a fresh ready choice, without rendering a new frame.
@@ -457,6 +474,14 @@ int main() {
     assert(goldRun && View().IsDone && digs==initial+2);
     finishCycle();
     assert(!goldRun && !View().IsDone && digs==initial+2);
+    nativeManager.IsWaitingForEnd=1;
+    View().TimeClose=0.125f;
+    const int depletedTextures=nativeTextures;
+    Render();
+    assert(nativeTextures==depletedTextures && drawnBoxes.empty() && !mouse.IsActive());
+    EndInfoSession(&nativeManager,nullptr);
+    OpenMine();
+    assert(frame->interactive && nativeTextures==depletedTextures);
     NativeExit();
 
     OpenMine();
@@ -482,6 +507,155 @@ int main() {
     now+=8001;
     Tick();
     assert(!goldRun && !mouse.IsActive());
+    NativeExit();
+
+    // First gold frame includes the right tab before selectability or mob readiness.
+    OpenMine();
+    nativeManager.IsWaitingForSelection=0;
+    nativeManager.IsWaitingForOpen=1;
+    View().HasOpened=0;
+    View().HasClosed=1;
+    View().TimeOpen=0.125f;
+    vein.ready=false;
+    const auto fullPanel=frame->panel.frame;
+    const auto fullTab=frame->panel.miningTab;
+    const int firstGoldTextures=nativeTextures;
+    const int firstGoldHandlers=nativeHandlers;
+    Render();
+    assert(frame->panel.miningTab.w > 0 && !frame->interactive && !mouse.IsActive());
+    assert(drawnBoxes.front()[2] == fullPanel.w / 2 && nativeTextures == firstGoldTextures);
+    assert(drawnBoxes.size() > 5); // The tab is drawn with the scaled panel.
+    assert(fullTab.Right() > fullPanel.x + fullPanel.w / 2);
+    ClickAt(fullTab);
+    assert(nativeHandlers == firstGoldHandlers && !goldRun);
+    View().TimeOpen=0.25f;
+    Render();
+    nativeManager.IsWaitingForOpen=0;
+    nativeManager.IsWaitingForSelection=1;
+    vein.ready=true;
+    Render();
+    assert(frame->interactive && drawnBoxes.front()[2] == fullPanel.w);
+    assert(std::find(drawnLabels.begin(),drawnLabels.end(),"Mine all") != drawnLabels.end());
+    ClickAt(frame->panel.Row(2)); // END
+    ExitInfoSession(&nativeManager,nullptr);
+    View().TimeClose=0.125f;
+    View().ListTextLines.clear();
+    View().Choices=0;
+    Render();
+    assert(!frame->interactive && drawnBoxes.front()[2] == fullPanel.w / 2);
+    assert(nativeTextures == firstGoldTextures);
+    View().TimeClose=0.25f;
+    Render();
+    assert(drawnBoxes.empty() && nativeTextures == firstGoldTextures);
+    EndInfoSession(&nativeManager,nullptr);
+    Tick(); Render(); // The native termination cleared Npc and Player before the final draw.
+    assert(drawnBoxes.empty() && nativeTextures == firstGoldTextures);
+    OpenMine(); // real SetNpc boundary, same actor and reused view
+    assert(frame->interactive && nativeTextures == firstGoldTextures);
+
+    // Normal NPC options, native nested CollectChoices, long script, BACK, and trade return.
+    auto startNpc = [&] {
+        OpenMine();
+        nativeManager.IsDone=1;
+        StartInfoSession(&nativeManager,&npc);
+        nativeManager.IsDone=0;
+        hero.mob=nullptr;
+        nativeManager.Info=nullptr;
+        nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
+        options[0].pd.description=zSTRING("Train health");
+        options[1].pd.description=zSTRING("Show goods");
+        options[2].pd.description=zSTRING("Leave");
+        CollectOptions(&nativeManager,nullptr);
+        Render();
+        assert(frame && frame->interactive && frame->panel.miningTab.w==0);
+    };
+    startNpc();
+    const int npcTextures = nativeTextures;
+    const int npcHandlers = nativeHandlers;
+    ClickAt(frame->panel.Row(0));
+    AcceptInfo(&nativeManager,&options[0]);
+    nativeManager.IsWaitingForScript=1;
+    View().HasClosed=1;
+    View().HasOpened=0;
+    now+=2300;
+    Tick(); Render();
+    assert(handoff.State()==ChoiceHandoff::Phase::Confirmed && !frame->interactive);
+    assert(nativeTextures == npcTextures);
+    CollectSubchoicesHook.ptr=[](Manager* m,oCInfo*) {
+        m->DlgChoice=&views[1];
+        View().ListTextLines.clear();
+        View().Choices=0;
+        zSTRING more("Raise health by ten"), back("Back");
+        AddOption(&View(),more,0);
+        AddOption(&View(),back,1);
+        View().ChoiceSelected=0;
+        View().IsDone=0;
+        View().HasOpened=0;
+        View().HasClosed=1;
+        View().TimeOpen=0.125f;
+        return 1;
+    };
+    nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;
+    nativeManager.Info=&options[0];
+    nativeManager.IsWaitingForOpen=1;
+    nativeManager.IsWaitingForSelection=0;
+    assert(CollectSubchoices(&nativeManager,&options[0])==1);
+    Render();
+    assert(frame->choices.at(1)=="Back" && !frame->interactive && nativeTextures==npcTextures);
+    ClickAt(frame->panel.Row(1));
+    assert(nativeHandlers==npcHandlers+1);
+    View().TimeOpen=0.25f;
+    Render();
+    nativeManager.IsWaitingForOpen=nativeManager.IsWaitingForScript=0;
+    nativeManager.IsWaitingForSelection=1;
+    Tick(); Render();
+    assert(frame->interactive && nativeTextures==npcTextures);
+
+    const auto back = frame->panel.Row(1);
+    cursor={back.x+1,back.y+1};
+    Render();
+    assert(!keyboardHighlight && frame->panel.Highlight(mouse.Position(),keyboardHighlight,frame->selected).row==1);
+    DispatchInput(KEY_UP);
+    Render();
+    assert(keyboardHighlight && frame->panel.Highlight(mouse.Position(),keyboardHighlight,frame->selected).row==0);
+    ClickAt({frame->panel.frame.x,frame->panel.frame.y,1,1});
+    assert(nativeHandlers==npcHandlers+1);
+    ClickAt(back);
+    assert(View().ChoiceSelected==1 && nativeHandlers==npcHandlers+2);
+    oCInfoChoice backAction;
+    AcceptSubchoiceHook.ptr=[](Manager* m,oCInfoChoice*) {
+        m->Mode=Manager::INFO_MGR_MODE_INFO;
+        m->Info=nullptr;
+        View().IsDone=0;
+        CollectOptions(m,nullptr);
+    };
+    AcceptSubchoice(&nativeManager,&backAction);
+    Tick(); Render();
+    assert(frame->interactive && frame->choices.at(0)=="Train health" && nativeTextures==npcTextures);
+
+    View().Select(1);
+    DispatchInput(KEY_UP);
+    Render();
+    assert(View().ChoiceSelected==0 && keyboardHighlight);
+    View().Select(1);
+    assert(DispatchInput(KEY_RETURN)==1 && View().ChoiceSelected==1);
+    nativeManager.Mode=Manager::INFO_MGR_MODE_TRADE;
+    Tick(); Render();
+    assert(!mouse.IsActive() && nativeTextures==npcTextures+1);
+    nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
+    View().IsDone=0;
+    CollectOptions(&nativeManager,nullptr);
+    Tick(); Render();
+    assert(frame->interactive && frame->choices.at(1)=="Show goods" && nativeTextures==npcTextures+1);
+
+    focus=false;
+    PollChoice(); Render();
+    assert(!frame && !mouse.IsActive() && nativeTextures==npcTextures+2);
+    focus=true;
+    Render();
+    assert(!frame && handoff.State()==ChoiceHandoff::Phase::NativeOnly);
+    startNpc();
+    assert(frame->interactive && handoff.OwnsUI());
     NativeExit();
 
     OpenMine();
