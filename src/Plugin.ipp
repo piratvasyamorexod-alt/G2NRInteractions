@@ -86,9 +86,16 @@ struct Frame {
     Panel panel;
 };
 
+struct UiResources {
+    std::unique_ptr<Visuals> visuals;
+    ChoiceMouse mouse;
+};
+
+// Only game lifecycle hooks may destroy this owner. An exit path that never reaches
+// them leaves process reclamation to the OS, without a late engine or Win32 destructor.
+UiResources* ui = nullptr;
+bool finalShutdown = false;
 std::optional<Frame> frame;
-std::unique_ptr<Visuals> visuals;
-ChoiceMouse mouse;
 struct PointerSession {
     const Manager* owner;
     const oCWorld* world;
@@ -145,7 +152,7 @@ void RememberNativeContext() {
 
 void InvalidateChoice() {
     if (frame) frame->interactive = false;
-    mouse.DiscardChoices();
+    if (ui) ui->mouse.DiscardChoices();
 }
 
 void DropFrame() {
@@ -153,11 +160,15 @@ void DropFrame() {
     frame.reset();
 }
 
-void ReleaseView() {
+void ReleasePointer(bool recenter = false) {
+    if (ui) ui->mouse.Leave(recenter);
+}
+
+void ReleaseView(bool recenter = false) {
     DropFrame();
     pointerSession.reset();
-    mouse.Leave();
-    visuals.reset();
+    ReleasePointer(recenter);
+    if (ui) ui->visuals.reset();
     lastPointer.reset();
     keyboardHighlight = true;
 }
@@ -222,8 +233,21 @@ bool ActiveChoiceSession() {
     return manager && StandardChoiceMode() && !manager->IsDone && manager->Player == player && manager->Npc;
 }
 
+UiResources* EnsureUi() {
+    if (finalShutdown || loadDepth || !ogame || !screen || !zrenderer) return nullptr;
+    if (!ui) ui = new UiResources;
+    return ui;
+}
+
+Visuals* EnsureVisuals() {
+    auto* resources = EnsureUi();
+    if (!resources) return nullptr;
+    if (!resources->visuals) resources->visuals = std::make_unique<Visuals>();
+    return resources->visuals.get();
+}
+
 bool DialogInputAvailable() {
-    return handoff.State() != ChoiceHandoff::Phase::NativeOnly && !loadDepth && ogame && player
+    return !finalShutdown && handoff.State() != ChoiceHandoff::Phase::NativeOnly && !loadDepth && ogame && player
         && screen && zrenderer && HasFocus() && !ogame->IsOnPause() && !OtherUiOwnsInput();
 }
 
@@ -241,8 +265,10 @@ bool CanKeepPointer() {
 }
 
 bool SyncPointer(bool takingChoices) {
-    if (CanKeepPointer() && mouse.Prepare(takingChoices)) return true;
-    mouse.Leave();
+    if (CanKeepPointer()) {
+        if (auto* resources = EnsureUi(); resources && resources->mouse.Prepare(takingChoices)) return true;
+    }
+    ReleasePointer();
     return false;
 }
 
@@ -372,8 +398,8 @@ bool SameChoices(const Frame& snapshot, zCViewDialogChoice& choice) {
     return true;
 }
 
-void PaintCursor(Point point) {
-    auto& sprite = visuals->pointer;
+void PaintCursor(Visuals& view, Point point) {
+    auto& sprite = view.pointer;
     if (!sprite.backTex) return;
     CURSORINFO cursor{};
     cursor.cbSize = sizeof(cursor);
@@ -385,12 +411,11 @@ void PaintCursor(Point point) {
     sprite.Blit();
 }
 
-void PaintChoice(const Frame& current, zCFont* font, float scale) {
-    auto& view = *visuals;
+void PaintChoice(Visuals& view, const Frame& current, zCFont* font, float scale) {
     const auto& panel = current.panel;
     const auto box = panel.frame;
     view.zoom = {box, scale};
-    const auto point = current.interactive ? mouse.Position() : std::nullopt;
+    const auto point = current.interactive ? ui->mouse.Position() : std::nullopt;
     if (current.interactive && point != lastPointer) {
         lastPointer = point;
         keyboardHighlight = !point;
@@ -487,14 +512,18 @@ bool PrepareChoice(zCViewDialogChoice& view) {
     }
     auto& panel = frame->panel;
     panel.offset = std::clamp(panel.offset + std::exchange(frame->scrollDelta, 0), 0, panel.MaxOffset());
-    if (!visuals) visuals = std::make_unique<Visuals>();
-    return visuals->color.backTex != nullptr;
+    const auto* viewResources = EnsureVisuals();
+    return viewResources && viewResources->color.backTex != nullptr;
 }
 
 // Invalidate painted rows when the native manager repopulates either list.
 void __fastcall CollectOptions(Manager*, void*);
 auto CollectHook = Union::CreateHook(SIGNATURE_OF(&Manager::CollectInfos), &CollectOptions, Union::HookType::Hook_Detours);
 void __fastcall CollectOptions(Manager* self, void* edx) {
+    if (finalShutdown) {
+        CollectHook(self, edx);
+        return;
+    }
     if (collector) {
         CollectHook(self, edx);
         return;
@@ -507,6 +536,7 @@ void __fastcall CollectOptions(Manager* self, void* edx) {
     ++choiceGeneration;
     if (!handoff.OwnsUI()) TraceChoice("collect-infos", self);
     CollectHook(self, edx);
+    if (finalShutdown) return;
     boundView = self->DlgChoice;
     ++choiceGeneration;
     pendingInfo = nullptr;
@@ -538,7 +568,7 @@ void __fastcall AddOption(zCViewDialogChoice* view, zSTRING& text, int value) {
     // Text equality is an identity check on the native pair, independent of language.
     const bool match = info && std::string_view(info->pd.description.ToChar()) == text.ToChar();
     AddOptionHook(view, text, value);
-    if (match && view->Choices == row + 1 && view->ListTextLines.GetNumInList() == view->Choices) {
+    if (!finalShutdown && match && view->Choices == row + 1 && view->ListTextLines.GetNumInList() == view->Choices) {
         if (const auto* line = view->ListTextLines[row])
             bindings.push_back({row, info->instance, info->pd.information, line->Text.ToChar()});
     }
@@ -548,6 +578,7 @@ int __fastcall CollectSubchoices(Manager*, oCInfo*);
 auto CollectSubchoicesHook = Union::CreateHook(SIGNATURE_OF(&Manager::CollectChoices),
     &CollectSubchoices, Union::HookType::Hook_Detours);
 int __fastcall CollectSubchoices(Manager* self, oCInfo* info) {
+    if (finalShutdown) return CollectSubchoicesHook(self, info);
     manager = self;
     SuspendChoiceInput();
     ++choiceGeneration;
@@ -560,6 +591,10 @@ auto AcceptInfoHook = Union::CreateHook(
     SIGNATURE_OF(static_cast<void(__fastcall Manager::*)(oCInfo*)>(&Manager::OnInfo)),
     &AcceptInfo, Union::HookType::Hook_Detours);
 void __fastcall AcceptInfo(Manager* self, oCInfo* info) {
+    if (finalShutdown) {
+        AcceptInfoHook(self, info);
+        return;
+    }
     if (goldRun) {
         if (!info || self != manager || info->instance != goldRun->instance
             || info->pd.information != goldRun->action
@@ -573,7 +608,7 @@ void __fastcall AcceptInfo(Manager* self, oCInfo* info) {
     if (!goldRun && self == manager && info && self->DlgChoice == submittedView) handoff.Confirm();
     TraceChoice("native-info", self);
     AcceptInfoHook(self, info);
-    if (!goldRun || !goldRun->executing) return;
+    if (finalShutdown || !goldRun || !goldRun->executing) return;
     goldRun->executing = false;
     const auto production = ScriptInt("PLAYER_MOBSI_PRODUCTION", false);
     if (production && production == ScriptInt("MOBSI_NONE", true)) {
@@ -597,6 +632,10 @@ auto AcceptSubchoiceHook = Union::CreateHook(
     SIGNATURE_OF(static_cast<void(__fastcall Manager::*)(oCInfoChoice*)>(&Manager::OnChoice)),
     &AcceptSubchoice, Union::HookType::Hook_Detours);
 void __fastcall AcceptSubchoice(Manager* self, oCInfoChoice* choice) {
+    if (finalShutdown) {
+        AcceptSubchoiceHook(self, choice);
+        return;
+    }
     if (!goldRun && self == manager && choice && self->DlgChoice == submittedView) handoff.Confirm();
     TraceChoice("native-choice", self);
     AcceptSubchoiceHook(self, choice);
@@ -625,8 +664,13 @@ void AdvanceGold(zCViewDialogChoice& choice) {
 void __fastcall TrackManager(Manager*, void*);
 auto UpdateHook = Union::CreateHook(SIGNATURE_OF(&Manager::Update), &TrackManager, Union::HookType::Hook_Detours);
 void __fastcall TrackManager(Manager* self, void* edx) {
+    if (finalShutdown) {
+        UpdateHook(self, edx);
+        return;
+    }
     manager = self;
     UpdateHook(self, edx);
+    if (finalShutdown) return;
     auto* choice = self->DlgChoice;
     if (frame && !CurrentFrame(choice)) {
         if (ChoiceContext(choice) && SameView(*frame, choice)) InvalidateChoice();
@@ -673,6 +717,10 @@ void __fastcall TrackManager(Manager* self, void* edx) {
 void __fastcall StartInfoSession(Manager*, oCNpc*);
 auto SetNpcHook = Union::CreateHook(SIGNATURE_OF(&Manager::SetNpc), &StartInfoSession, Union::HookType::Hook_Detours);
 void __fastcall StartInfoSession(Manager* self, oCNpc* npc) {
+    if (finalShutdown) {
+        SetNpcHook(self, npc);
+        return;
+    }
     manager = self;
     // SetNpc ignores calls during an active conversation, including repeated calls for the same NPC.
     if (self->IsDone) {
@@ -680,8 +728,7 @@ void __fastcall StartInfoSession(Manager* self, oCNpc* npc) {
         bindings.clear();
         boundView = nullptr;
         ResetHandoff();
-        ReleaseView();
-        mouse.Leave(true);
+        ReleaseView(true);
     }
     SetNpcHook(self, npc);
 }
@@ -689,11 +736,15 @@ void __fastcall StartInfoSession(Manager* self, oCNpc* npc) {
 void __fastcall ExitInfoSession(Manager*, void*);
 auto ExitInfoHook = Union::CreateHook(SIGNATURE_OF(&Manager::OnExit), &ExitInfoSession, Union::HookType::Hook_Detours);
 void __fastcall ExitInfoSession(Manager* self, void* edx) {
+    if (finalShutdown) {
+        ExitInfoHook(self, edx);
+        return;
+    }
     if (self == manager) {
         if (!goldRun && self->DlgChoice == submittedView) handoff.Confirm();
         InvalidateChoice();
         pointerSession.reset();
-        mouse.Leave();
+        ReleasePointer();
     }
     ExitInfoHook(self, edx);
 }
@@ -701,13 +752,17 @@ void __fastcall ExitInfoSession(Manager* self, void* edx) {
 void __fastcall EndInfoSession(Manager*, void*);
 auto EndInfoHook = Union::CreateHook(SIGNATURE_OF(&Manager::OnTermination), &EndInfoSession, Union::HookType::Hook_Detours);
 void __fastcall EndInfoSession(Manager* self, void* edx) {
+    if (finalShutdown) {
+        EndInfoHook(self, edx);
+        return;
+    }
     TraceChoice("native-termination", self);
     if (self == manager) {
         if (goldRun && !goldRun->executing) UseNativeUI("auto-termination");
         else if (!goldRun && handoff.State() != ChoiceHandoff::Phase::NativeOnly) ResetHandoff();
         InvalidateChoice();
         pointerSession.reset();
-        mouse.Leave();
+        ReleasePointer();
     }
     EndInfoHook(self, edx);
 }
@@ -715,9 +770,13 @@ void __fastcall EndInfoSession(Manager* self, void* edx) {
 void __fastcall BeginTrade(Manager*, void*);
 auto TradeBeginHook = Union::CreateHook(SIGNATURE_OF(&Manager::OnTradeBegin), &BeginTrade, Union::HookType::Hook_Detours);
 void __fastcall BeginTrade(Manager* self, void* edx) {
+    if (finalShutdown) {
+        TradeBeginHook(self, edx);
+        return;
+    }
     if (self == manager) {
         InvalidateChoice();
-        mouse.Leave();
+        ReleasePointer();
     }
     TradeBeginHook(self, edx);
 }
@@ -726,7 +785,7 @@ void __fastcall BeginTrade(Manager* self, void* edx) {
 zCViewDialogChoice* suppressedChoice = nullptr;
 
 bool IsAutoChoiceView(const zCViewDraw* view) {
-    return goldRun && goldRun->accepted && manager && view == manager->DlgChoice && view != manager->DlgStatus
+    return !finalShutdown && goldRun && goldRun->accepted && manager && view == manager->DlgChoice && view != manager->DlgStatus
         && (view == submittedView || view == boundView) && !loadDepth && ogame && player
         && player == nativePlayer && ogame->GetGameWorld() == nativeWorld
         && manager->Player == player && manager->Npc == player && manager->Mode == Manager::INFO_MGR_MODE_INFO
@@ -751,6 +810,7 @@ void __fastcall AdvanceChoiceFX(zCViewFX* self, void* edx) {
     if (manager->IsWaitingForClose && self->TimeClose > 0 && close > maxTransition)
         self->DurationClose = maxTransition;
     ChoiceFxHook(self, edx);
+    if (finalShutdown) return;
     self->DurationOpen = open;
     self->DurationClose = close;
 }
@@ -779,7 +839,7 @@ void __fastcall PaintNativeText(zCViewDialogChoice* self, void* edx) {
 
 template<class DrawNative>
 void DrawChoicePass(zCViewDraw* self, DrawNative native) {
-    auto* choice = manager ? manager->DlgChoice : nullptr;
+    auto* choice = !finalShutdown && manager ? manager->DlgChoice : nullptr;
     if (!choice || self != choice || suppressedChoice == choice || !ChoiceContext(choice) || IsAutoChoiceView(choice)) {
         native();
         return;
@@ -798,7 +858,7 @@ void DrawChoicePass(zCViewDraw* self, DrawNative native) {
         if (fresh || choice->Choices > 0) {
             InvalidateChoice();
             pointerSession.reset();
-            mouse.Leave();
+            ReleasePointer();
         }
         native();
         return;
@@ -817,12 +877,13 @@ void DrawChoicePass(zCViewDraw* self, DrawNative native) {
     }
     const auto prior = std::exchange(suppressedChoice, choice);
     native();
-    suppressedChoice = prior;
+    suppressedChoice = finalShutdown ? nullptr : prior;
+    if (finalShutdown) return;
     drewChoice = true;
-    if (paint && frame && scale > 0.0f) {
+    if (paint && frame && ui && ui->visuals && scale > 0.0f) {
         frame->interactive = interactive && ReadyToChoose(*choice);
         if (!frame->interactive) SuspendChoiceInput();
-        PaintChoice(*frame, choice->ViewFont.Font, scale);
+        PaintChoice(*ui->visuals, *frame, choice->ViewFont.Font, scale);
     } else {
         SuspendChoiceInput();
     }
@@ -843,6 +904,10 @@ void __fastcall BlitChoice(zCViewPrint* self, void* edx) {
 void __fastcall GameRender(oCGame*, void*);
 auto RenderHook = Union::CreateHook(SIGNATURE_OF(&oCGame::Render), &GameRender, Union::HookType::Hook_Detours);
 void __fastcall GameRender(oCGame* game, void* edx) {
+    if (finalShutdown) {
+        RenderHook(game, edx);
+        return;
+    }
     const bool outer = !rendering && game == ogame;
     if (outer) {
         rendering = true;
@@ -852,12 +917,14 @@ void __fastcall GameRender(oCGame* game, void* edx) {
     if (outer) {
         rendering = false;
         if (!drewChoice) InvalidateChoice();
+        if (finalShutdown) return;
         if (SyncPointer(CurrentFrame(manager ? manager->DlgChoice : nullptr))) {
-            if (const auto point = mouse.Position()) {
-                if (!visuals) visuals = std::make_unique<Visuals>();
+            if (const auto point = ui->mouse.Position()) {
+                auto* viewResources = EnsureVisuals();
+                if (!viewResources) return;
                 const auto alpha = zrenderer->GetAlphaBlendSource();
                 zrenderer->SetAlphaBlendSource(zRND_ALPHA_SOURCE_MATERIAL);
-                PaintCursor(*point);
+                PaintCursor(*viewResources, *point);
                 zrenderer->SetAlphaBlendSource(alpha);
             }
         }
@@ -867,6 +934,7 @@ void __fastcall GameRender(oCGame* game, void* edx) {
 int __cdecl DispatchInput(int);
 auto InputHook = Union::CreateHook(reinterpret_cast<void*>(0x007A5590), &DispatchInput, Union::HookType::Hook_Detours);
 int __cdecl DispatchInput(int key) {
+    if (finalShutdown) return InputHook(key);
     const int code = key & 0x7fff;
     auto* choice = manager ? manager->DlgChoice : nullptr;
     if (key == KEY_ESCAPE && (frame || pointerSession || !handoff.OwnsUI())
@@ -875,15 +943,15 @@ int __cdecl DispatchInput(int key) {
     if ((key == KEY_RETURN || key == KEY_NUMPADENTER) && (frame || !handoff.OwnsUI()))
         TraceChoice("native-enter", manager);
     if (code == KEY_UP || code == KEY_DOWN || code == KEY_LEFT || code == KEY_RIGHT) {
-        lastPointer = mouse.Position();
+        lastPointer = ui ? ui->mouse.Position() : std::nullopt;
         keyboardHighlight = true;
     }
     if (code == MOUSE_BUTTONLEFT || code == MOUSE_WHEELUP || code == MOUSE_WHEELDOWN) {
-        if ((CanKeepPointer() && mouse.BlocksNative()) || CurrentFrame(choice)) return TRUE;
+        if ((CanKeepPointer() && ui && ui->mouse.BlocksNative()) || CurrentFrame(choice)) return TRUE;
         // A button already swallowed by the window hook still owns its matching release.
-        if (mouse.BlocksNative()) {
+        if (ui && ui->mouse.BlocksNative()) {
             SyncPointer(false);
-            if (mouse.BlocksNative()) return TRUE;
+            if (ui && ui->mouse.BlocksNative()) return TRUE;
         }
         if (goldRun && key == MOUSE_BUTTONLEFT) UseNativeUI("native-manual-click");
     }
@@ -929,9 +997,13 @@ void ClickChoice(zCViewDialogChoice& choice, Point point) {
 void __cdecl PollChoice();
 auto PollHook = Union::CreateHook(reinterpret_cast<void*>(0x007A55C0), &PollChoice, Union::HookType::Hook_Detours);
 void __cdecl PollChoice() {
+    if (finalShutdown) {
+        PollHook();
+        return;
+    }
     const auto sync = [] {
         auto* choice = manager ? manager->DlgChoice : nullptr;
-        const bool signaled = mouse.TakeFocusLoss();
+        const bool signaled = ui && ui->mouse.TakeFocusLoss();
         if (!HasFocus() && (frame || pointerSession || handoff.State() == ChoiceHandoff::Phase::Pending
                            || handoff.State() == ChoiceHandoff::Phase::Confirmed)) {
             UseNativeUI("focus-loss");
@@ -942,11 +1014,12 @@ void __cdecl PollChoice() {
     };
     sync();
     PollHook();
-    mouse.AfterNativePoll();
+    if (finalShutdown) return;
+    if (ui) ui->mouse.AfterNativePoll();
     sync();
 
-    if (!mouse.IsActive()) return;
-    const auto actions = mouse.Take();
+    if (!ui || !ui->mouse.IsActive()) return;
+    const auto actions = ui->mouse.Take();
     auto* choice = manager ? manager->DlgChoice : nullptr;
     if (!CurrentFrame(choice)) return;
     // Resolve the click against the last painted frame, before applying wheel movement.
@@ -959,15 +1032,20 @@ void __cdecl PollChoice() {
 
 }
 
+void ResetSession() {
+    goldRun.reset();
+    bindings.clear();
+    boundView = nullptr;
+    collector = nullptr;
+    pendingInfo = nullptr;
+    ResetHandoff();
+    ReleaseView(true);
+}
+
 struct LoadScope {
     LoadScope() {
         ++loadDepth;
-        goldRun.reset();
-        bindings.clear();
-        boundView = nullptr;
-        ResetHandoff();
-        ReleaseView();
-        mouse.Leave(true);
+        ResetSession();
     }
     ~LoadScope() { manager = nullptr; --loadDepth; }
 };
@@ -998,6 +1076,24 @@ auto DoneHook = Union::CreateHook(SIGNATURE_OF(&oCGame::Done), &GameDone, Union:
 void __fastcall GameDone(oCGame* game, void* edx) {
     const LoadScope loading;
     DoneHook(game, edx);
+}
+
+void BeginFinalShutdown() {
+    if (std::exchange(finalShutdown, true)) return;
+    std::unique_ptr<UiResources> resources(std::exchange(ui, nullptr));
+    ResetSession();
+    manager = nullptr;
+    suppressedChoice = nullptr;
+    // Leave before the original Quit tears down input, texture caches and class registries.
+    if (resources) resources->mouse.Leave();
+}
+
+void __fastcall ManagerDone(CGameManager*, void*);
+auto ManagerDoneHook = Union::CreateHook(SIGNATURE_OF(&CGameManager::Done),
+    &ManagerDone, Union::HookType::Hook_Detours);
+void __fastcall ManagerDone(CGameManager* game, void* edx) {
+    BeginFinalShutdown();
+    ManagerDoneHook(game, edx);
 }
 
 } // namespace

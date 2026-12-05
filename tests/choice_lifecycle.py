@@ -14,6 +14,8 @@ class ChoiceMouse {
     bool active=false, ownPress=false, release=false, activation=false;
     std::optional<Point> queued;
 public:
+    ChoiceMouse(){assert(engineAlive);++liveMouseOwners;}
+    ~ChoiceMouse(){assert(engineAlive && !active);--liveMouseOwners;}
     bool selecting=false;
     bool Prepare(bool take){active=true;selecting=take;return true;}
     void DiscardChoices(){queued.reset();}
@@ -37,3 +39,5 @@ public:
                     "-I", str(directory), "-I", str(root / "src"),
                     str(root / "tests/choice_lifecycle.cpp"), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
+    subprocess.run([str(exe), "--quit-without-ui"], check=True)
+    subprocess.run([str(exe), "--quit-bypassed"], check=True)

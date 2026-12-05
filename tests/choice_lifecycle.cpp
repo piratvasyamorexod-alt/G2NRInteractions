@@ -58,6 +58,8 @@ struct zCFont{
     int GetFontX(const zSTRING& value){return value.Length()*9;}
     int GetFontY(){return 16;}
 } font;
+bool engineAlive=true;
+int viewCreations=0, liveViews=0, liveMouseOwners=0;
 std::vector<std::array<int,4>> drawnBoxes;
 std::vector<std::string> drawnLabels;
 struct zCView{
@@ -69,8 +71,10 @@ struct zCView{
         struct Line {int posy;};
         Line* GetData(){return nullptr;}
     } textLines;
+    bool pluginView=false;
     zCView()=default;
-    zCView(int,int,int,int){}
+    zCView(int,int,int,int):pluginView(true){assert(engineAlive);++viewCreations;++liveViews;}
+    ~zCView(){if(pluginView){assert(engineAlive);--liveViews;}}
     void InsertBack(const zSTRING&){backTex=this;}
     void SetAlphaBlendFunc(int){}
     void SetTransparency(int){}
@@ -158,6 +162,7 @@ struct oCInformationManager {
     void OnInfo(oCInfo*){}
     void OnChoice(oCInfoChoice*){}
 } nativeManager;
+struct CGameManager { void Done(){} } gameManager;
 struct oCGame{
     enum{GAME_VIEW_CONVERSATION,GAME_VIEW_AMBIENT,GAME_VIEW_CINEMA};
     zCView* array_view[3]{};
@@ -199,6 +204,8 @@ bool HasFocus(void*) { return mock::focus; }
 
 using namespace mock;
 
+bool PointerActive() { return ui && ui->mouse.IsActive(); }
+
 int nativeTextures=0, nativeTexts=0, nativeLeft=0, nativeEsc=0, nativeArrows=0, nativeRight=0;
 bool drawNativeList=true;
 int digs=0, skill=0, exits=0;
@@ -217,10 +224,10 @@ void Tick() { TrackManager(&nativeManager, nullptr); }
 auto& View() { return *nativeManager.DlgChoice; }
 
 void ClickAt(G2Interactions::Box box) {
-    mouse.Inject({box.x + 1, box.y + 1});
+    ui->mouse.Inject({box.x + 1, box.y + 1});
     PollChoice();
     assert(DispatchInput(MOUSE_BUTTONLEFT | 0x8000) == TRUE);
-    mouse.Release();
+    ui->mouse.Release();
 }
 
 void OpenMine() {
@@ -249,14 +256,14 @@ void OpenMine() {
 void NativeExit() {
     const int before = nativeEsc;
     assert(DispatchInput(KEY_ESCAPE) == 1);
-    assert(nativeEsc == before + 1 && !frame && !mouse.IsActive());
+    assert(nativeEsc == before + 1 && !frame && !PointerActive());
     PollChoice(); // Drain the captured press before testing a fresh native click.
     const int beforeLeft = nativeLeft;
     DispatchInput(MOUSE_BUTTONLEFT);
     assert(nativeLeft == beforeLeft + 1);
 }
 
-int main() {
+int main(int argc, char** argv) {
     // Synthetic stand-in bytes with the same hashes, no game script goes into this fixture.
     std::vector<unsigned char> data(2400000);
     const auto set = [&](const Fingerprint& f, std::array<unsigned char,5> tail) {
@@ -344,7 +351,7 @@ int main() {
     SetNpcHook.ptr=[](Manager* m, oCNpc* target){m->Npc=target; m->Player=&hero;};
     ExitInfoHook.ptr=[](Manager* m,void*){m->IsWaitingForEnd=1;};
     TradeBeginHook.ptr=[](Manager* m,void*) {
-        assert(!mouse.IsActive());
+        assert(!PointerActive());
         m->Mode=Manager::INFO_MGR_MODE_TRADE;
     };
     EndInfoHook.ptr=[](Manager* m,void*){
@@ -353,6 +360,38 @@ int main() {
         m->Npc=m->Player=nullptr;
     };
     UpdateHook.ptr=[](Manager*,void*){};
+    DoneHook.ptr=[](oCGame*,void*) {assert(!liveViews && !PointerActive());};
+    NewGameHook.ptr=[](oCGame*,void*,int,const zSTRING&) {
+        assert(loadDepth>0 && !finalShutdown && !liveViews && !PointerActive());
+        assert(!EnsureVisuals());
+    };
+    LoadSaveHook.ptr=[](oCGame*,void*,int,zBOOL) {
+        assert(loadDepth>0 && !finalShutdown && !liveViews && !PointerActive());
+        assert(!EnsureVisuals());
+    };
+    ChangeLevelHook.ptr=[](oCGame*,void*,const zSTRING&,const zSTRING&) {
+        assert(loadDepth>0 && !finalShutdown && !liveViews && !PointerActive());
+        assert(!EnsureVisuals());
+    };
+    ManagerDoneHook.ptr=[](CGameManager*,void*) {
+        // This is the boundary at which native input, graphics and class registries go away.
+        assert(finalShutdown && !ui && !PointerActive() && !liveViews && !liveMouseOwners);
+        assert(!frame && !pointerSession && !manager);
+        engineAlive=false;
+    };
+    if (argc>1 && std::string_view(argv[1])=="--quit-bypassed") {
+        OpenMine();
+        assert(liveViews==3 && liveMouseOwners==1);
+        // Model an exit that skipped the lifecycle hook. CRT must never destroy the UI.
+        engineAlive=false;
+        return 0;
+    }
+    if (argc>1) {
+        assert(!ui && !viewCreations && !liveMouseOwners);
+        ManagerDone(&gameManager,nullptr);
+        assert(finalShutdown && !ui && !engineAlive);
+        return 0;
+    }
     auto complete = [&] {
         assert(View().IsDone);
         AcceptInfo(&nativeManager,&options[View().ChoiceSelected]);
@@ -371,7 +410,7 @@ int main() {
     Render();
     assert(keyboardHighlight && nativeArrows==1);
     ClickAt(row);
-    assert(frame && !frame->interactive && mouse.IsActive() && !mouse.Selecting());
+    assert(frame && !frame->interactive && PointerActive() && !ui->mouse.Selecting());
     complete();
     assert(exits==1 && digs==0);
     Render();
@@ -388,7 +427,7 @@ int main() {
     OpenMine();
     ClickAt(frame->panel.Row(1));
     assert(handoff.State()==ChoiceHandoff::Phase::Pending && View().IsDone);
-    assert(frame && !frame->interactive && mouse.IsActive() && !mouse.Selecting());
+    assert(frame && !frame->interactive && PointerActive() && !ui->mouse.Selecting());
     now+=1600;
     Tick(); Render();
     assert(handoff.State()==ChoiceHandoff::Phase::NativeOnly && !frame && nativeTextures>0);
@@ -415,7 +454,7 @@ int main() {
     nativeManager.DlgChoice=&views[1];
     CollectOptions(&nativeManager,nullptr);
     Tick(); Render();
-    assert(!frame && !mouse.IsActive());
+    assert(!frame && !PointerActive());
     NativeExit();
 
     // A native callback can begin a legitimate script longer than the submission deadline.
@@ -425,7 +464,7 @@ int main() {
     nativeManager.IsWaitingForScript=1;
     now+=1600;
     Tick(); Render();
-    assert(handoff.State()==ChoiceHandoff::Phase::Confirmed && mouse.IsActive() && !mouse.Selecting());
+    assert(handoff.State()==ChoiceHandoff::Phase::Confirmed && PointerActive() && !ui->mouse.Selecting());
     ExitInfoSession(&nativeManager,nullptr);
     NativeExit();
     // Native acceptance, inactive-window signal while foreground remains the game,
@@ -438,7 +477,7 @@ int main() {
     assert(goldRun && handoff.State()==ChoiceHandoff::Phase::Pending);
     nativeManager.IsWaitingForSelection=0;
     nativeManager.IsWaitingForClose=1;
-    mouse.SignalActivation();
+    ui->mouse.SignalActivation();
     PollChoice();
     assert(goldRun && handoff.State()==ChoiceHandoff::Phase::Pending);
     const int texturesBefore = nativeTextures;
@@ -490,7 +529,7 @@ int main() {
     View().TimeClose=0.125f;
     const int depletedTextures=nativeTextures;
     Render();
-    assert(nativeTextures==depletedTextures && drawnBoxes.empty() && !mouse.IsActive());
+    assert(nativeTextures==depletedTextures && drawnBoxes.empty() && !PointerActive());
     EndInfoSession(&nativeManager,nullptr);
     OpenMine();
     assert(frame->interactive && nativeTextures==depletedTextures);
@@ -510,7 +549,7 @@ int main() {
     ClickAt(frame->panel.miningTab);
     focus=false;
     PollChoice();
-    assert(!goldRun && !mouse.IsActive());
+    assert(!goldRun && !PointerActive());
     focus=true;
     NativeExit();
 
@@ -518,7 +557,7 @@ int main() {
     ClickAt(frame->panel.miningTab);
     now+=8001;
     Tick();
-    assert(!goldRun && !mouse.IsActive());
+    assert(!goldRun && !PointerActive());
     NativeExit();
 
     // First gold frame includes the right tab before selectability or mob readiness.
@@ -536,7 +575,7 @@ int main() {
     ReleaseView();
     CollectOptions(&nativeManager,nullptr);
     Render();
-    assert(frame->panel.miningTab.w > 0 && !frame->interactive && mouse.IsActive() && !mouse.Selecting());
+    assert(frame->panel.miningTab.w > 0 && !frame->interactive && PointerActive() && !ui->mouse.Selecting());
     assert(drawnBoxes.front()[2] == fullPanel.w / 2 && nativeTextures == firstGoldTextures);
     assert(drawnBoxes.size() > 5); // The tab is drawn with the scaled panel.
     assert(fullTab.Right() > fullPanel.x + fullPanel.w / 2);
@@ -634,23 +673,23 @@ int main() {
     // Mode, exact view and live participants are required independently of the labels.
     nativeManager.Mode=Manager::INFO_MGR_MODE_IMPORTANT;
     Render();
-    assert(!mouse.IsActive() && nativeTextures==selfTextures+1);
+    assert(!PointerActive() && nativeTextures==selfTextures+1);
     nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
     nativeManager.Player=&npc;
     Render();
-    assert(!mouse.IsActive() && nativeTextures==selfTextures+2);
+    assert(!PointerActive() && nativeTextures==selfTextures+2);
     nativeManager.Player=&hero;
     nativeManager.DlgStatus=&View();
     Render();
-    assert(!mouse.IsActive() && nativeTextures==selfTextures+3);
+    assert(!PointerActive() && nativeTextures==selfTextures+3);
     nativeManager.DlgStatus=nullptr;
     hero.inventory2.open=true;
     Render();
-    assert(!mouse.IsActive() && nativeTextures==selfTextures+4);
+    assert(!PointerActive() && nativeTextures==selfTextures+4);
     hero.inventory2.open=false;
     oCDocumentManager::GetDocumentManager().active=true;
     Render();
-    assert(!mouse.IsActive() && nativeTextures==selfTextures+5);
+    assert(!PointerActive() && nativeTextures==selfTextures+5);
     oCDocumentManager::GetDocumentManager().active=false;
     AcceptInfoHook.ptr=previousInfoHandler;
     parser=savedParser;
@@ -677,7 +716,7 @@ int main() {
     const int npcHandlers = nativeHandlers;
     const auto firstNpcRow=frame->panel.Row(0);
     ClickAt(firstNpcRow);
-    assert(mouse.IsActive() && !mouse.Selecting());
+    assert(PointerActive() && !ui->mouse.Selecting());
     AcceptInfo(&nativeManager,&options[0]);
     nativeManager.IsWaitingForScript=1;
     View().HasClosed=1;
@@ -695,18 +734,18 @@ int main() {
     nativeManager.DlgChoice=nullptr;
     drawNativeList=false;
     Tick(); Render();
-    assert(!frame && mouse.IsActive() && !mouse.Selecting() && !drawnBoxes.empty());
+    assert(!frame && PointerActive() && !ui->mouse.Selecting() && !drawnBoxes.empty());
     const auto beforeMotion=drawnBoxes.back();
     cursor={firstNpcRow.x+20,firstNpcRow.y+11};
     Render();
-    assert(mouse.Position()->x==cursor.x && drawnBoxes.back()!=beforeMotion);
+    assert(ui->mouse.Position()->x==cursor.x && drawnBoxes.back()!=beforeMotion);
     const int nativeBeforeBusyClick=nativeLeft;
     ClickAt(firstNpcRow);
     assert(nativeHandlers==npcHandlers+1 && nativeLeft==nativeBeforeBusyClick);
     const int skipEsc=nativeEsc, skipRight=nativeRight;
     assert(DispatchInput(KEY_ESCAPE)==1 && nativeEsc==skipEsc+1);
     assert(DispatchInput(MOUSE_BUTTONRIGHT)==1 && nativeRight==skipRight+1);
-    assert(mouse.IsActive() && !mouse.Selecting());
+    assert(PointerActive() && !ui->mouse.Selecting());
     nativeManager.DlgChoice=outgoing;
     drawNativeList=true;
     CollectSubchoicesHook.ptr=[](Manager* m,oCInfo*) {
@@ -742,10 +781,10 @@ int main() {
     const auto back = frame->panel.Row(1);
     cursor={back.x+1,back.y+1};
     Render();
-    assert(!keyboardHighlight && frame->panel.Highlight(mouse.Position(),keyboardHighlight,frame->selected).row==1);
+    assert(!keyboardHighlight && frame->panel.Highlight(ui->mouse.Position(),keyboardHighlight,frame->selected).row==1);
     DispatchInput(KEY_UP);
     Render();
-    assert(keyboardHighlight && frame->panel.Highlight(mouse.Position(),keyboardHighlight,frame->selected).row==0);
+    assert(keyboardHighlight && frame->panel.Highlight(ui->mouse.Position(),keyboardHighlight,frame->selected).row==0);
     ClickAt({frame->panel.frame.x,frame->panel.frame.y,1,1});
     assert(nativeHandlers==npcHandlers+1);
     ClickAt(back);
@@ -769,7 +808,7 @@ int main() {
     assert(DispatchInput(KEY_RETURN)==1 && View().ChoiceSelected==1);
     BeginTrade(&nativeManager,nullptr);
     Tick(); Render();
-    assert(!mouse.IsActive() && nativeTextures==npcTextures+1);
+    assert(!PointerActive() && nativeTextures==npcTextures+1);
     nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
     View().IsDone=0;
     CollectOptions(&nativeManager,nullptr);
@@ -778,19 +817,19 @@ int main() {
 
     ogame->paused=true;
     PollChoice();
-    assert(!mouse.IsActive());
+    assert(!PointerActive());
     ogame->paused=false;
     Render();
-    assert(mouse.IsActive());
+    assert(PointerActive());
     focus=false;
     PollChoice(); Render();
-    assert(!frame && !mouse.IsActive() && nativeTextures==npcTextures+2);
+    assert(!frame && !PointerActive() && nativeTextures==npcTextures+2);
     focus=true;
     Render();
     assert(!frame && handoff.State()==ChoiceHandoff::Phase::NativeOnly);
     startNpc();
     assert(frame->interactive && handoff.OwnsUI());
-    { const LoadScope load; assert(!mouse.IsActive() && !pointerSession); }
+    { const LoadScope load; assert(!PointerActive() && !pointerSession); }
     startNpc();
     NativeExit();
 
@@ -806,5 +845,41 @@ int main() {
     Render();
     assert(!View().HasOpened && nativeTextures == noProgressTextures + 1);
     NativeExit();
+
+
+    // Ordinary dialogue exit and session replacement complete while the engine is still live.
+    OpenMine();
+    assert(liveViews==3 && liveMouseOwners==1 && PointerActive());
+    ExitInfoSession(&nativeManager,nullptr);
+    EndInfoSession(&nativeManager,nullptr);
+    assert(!finalShutdown && !PointerActive() && liveViews==3);
+    const int beforeSwitches=viewCreations;
+    LoadSave(ogame,nullptr,1,1);
+    OpenMine();
+    NewGame(ogame,nullptr,0,zSTRING("New"));
+    OpenMine();
+    ChangeLevel(ogame,nullptr,zSTRING("Next"),zSTRING("Start"));
+    OpenMine();
+    GameDone(ogame,nullptr);
+    assert(!finalShutdown && !liveViews);
+    OpenMine();
+    assert(viewCreations==beforeSwitches+12 && PointerActive());
+
+    // Quit while the overlay is live, with no opportunity for a final plugin frame.
+    const int beforeQuit=viewCreations;
+    const auto quitRow=frame->panel.Row(0);
+    ui->mouse.Inject({quitRow.x + 1, quitRow.y + 1}); // A held press is still owned.
+    ManagerDone(&gameManager,nullptr);
+    assert(!engineAlive && !ui && viewCreations==beforeQuit);
+    // Even callbacks unexpectedly made by the native teardown cannot rearm the UI.
+    Render();
+    PollChoice();
+    DispatchInput(MOUSE_BUTTONLEFT);
+    Tick();
+    StartInfoSession(&nativeManager,&hero);
+    CollectOptions(&nativeManager,nullptr);
+    GameDone(ogame,nullptr);
+    ManagerDone(&gameManager,nullptr);
+    assert(finalShutdown && !ui && !liveViews && !liveMouseOwners && viewCreations==beforeQuit);
 
 }
