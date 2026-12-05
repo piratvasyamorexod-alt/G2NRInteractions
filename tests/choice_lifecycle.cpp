@@ -86,11 +86,16 @@ zCView* screen=&screenStorage;
 struct Renderer{int GetAlphaBlendSource(){return 0;} void SetAlphaBlendSource(int){} } renderer;
 Renderer* zrenderer=&renderer;
 struct zCViewDraw {};
-struct zCViewPrint : zCViewDraw {void Blit(){}};
+struct zCViewFX : zCViewDraw {
+    int HasOpened=1, HasClosed=0;
+    float TimeOpen=0, TimeClose=0, DurationOpen=0.25f, DurationClose=0.25f;
+    void Blit(){}
+};
+struct zCViewPrint : zCViewFX {void Blit(){}};
 struct NativeLine {zSTRING Text;};
 struct zCViewDialogChoice : zCViewPrint {
     void* ViewParent{this};
-    int HasOpened=1, HasClosed=0, IsDone=0, Choices=0, ChoiceSelected=0;
+    int IsDone=0, Choices=0, ChoiceSelected=0;
     struct {zCFont* Font=&font;} ViewFont;
     struct Array:std::vector<NativeLine*>{int GetNumInList() const {return static_cast<int>(size());}} ListTextLines;
     int IsActive(){return !IsDone;}
@@ -131,6 +136,7 @@ struct oCInfoManager{
 };
 struct oCInformationManager {
     enum zTInfoMgrMode{INFO_MGR_MODE_IMPORTANT,INFO_MGR_MODE_INFO,INFO_MGR_MODE_CHOICE,INFO_MGR_MODE_TRADE};
+    zCViewDialogChoice* DlgStatus{};
     zCViewDialogChoice* DlgChoice{};
     oCNpc* Player=&hero;
     oCNpc* Npc=&npc;
@@ -213,6 +219,8 @@ void OpenMine() {
     nativeManager.IsWaitingForOpen = 0;
     nativeManager.DlgChoice = &views[0];
     View().HasOpened = 1;
+    View().HasClosed = 0;
+    View().TimeOpen = View().TimeClose = 0;
     View().IsDone = 0;
     View().selectRefused = View().inputRefused = false;
     hero.mob = &vein;
@@ -262,8 +270,22 @@ int main() {
     options[2].pd.description=zSTRING("Leave");
     NativeTextureHook.ptr=[](zCViewDraw*,void*){++nativeTextures;};
     NativeTextHook.ptr=[](zCViewDialogChoice*,void*){++nativeTexts;};
+    ChoiceFxHook.ptr=[](zCViewFX* view,void*){
+        if (view->TimeOpen > 0 && view->TimeOpen >= view->DurationOpen) {
+            view->TimeOpen=0;
+            view->HasOpened=1;
+            view->HasClosed=0;
+        }
+        if (view->TimeClose > 0 && view->TimeClose >= view->DurationClose) {
+            view->TimeClose=0;
+            view->HasOpened=0;
+            view->HasClosed=1;
+        }
+        // Native background can draw without a text pass while the view is closing.
+        PaintNativeTexture(view,nullptr);
+    };
     BlitHook.ptr=[](zCViewPrint*,void*){
-        PaintNativeTexture(&View(),nullptr);
+        AdvanceChoiceFX(&View(),nullptr);
         PaintNativeText(&View(),nullptr);
     };
     DrawHook.ptr=[](zCViewDraw*,void*){BlitChoice(&View(),nullptr);};
@@ -390,6 +412,22 @@ int main() {
     mouse.SignalActivation();
     PollChoice();
     assert(goldRun && handoff.State()==ChoiceHandoff::Phase::Pending);
+    const int texturesBefore = nativeTextures;
+    const int textsBefore = nativeTexts;
+    View().TimeClose = 0.050f;
+    View().Choices = 0;
+    View().ListTextLines.clear();
+    Render();
+    assert(View().HasClosed && View().DurationClose == 0.25f);
+    assert(nativeTextures == texturesBefore && nativeTexts == textsBefore);
+    zCViewDialogChoice status;
+    nativeManager.DlgStatus = &status;
+    status.TimeClose = 0.050f;
+    AdvanceChoiceFX(&status,nullptr);
+    PaintNativeText(&status,nullptr);
+    assert(!status.HasClosed && nativeTextures == texturesBefore + 1 && nativeTexts == textsBefore + 1);
+    nativeManager.DlgStatus = nullptr;
+
     auto finishCycle = [&] {
         assert(View().IsDone);
         AcceptInfo(&nativeManager,&options[View().ChoiceSelected]);
@@ -400,6 +438,16 @@ int main() {
         Tick();
         assert(!View().IsDone);
         nativeManager.IsWaitingForScript=0;
+        if (goldRun) {
+            nativeManager.IsWaitingForOpen=1;
+            View().HasOpened=0;
+            View().HasClosed=0;
+            View().TimeOpen=0.050f;
+            const int backgrounds = nativeTextures;
+            Render();
+            assert(View().HasOpened && View().DurationOpen == 0.25f && nativeTextures == backgrounds);
+            nativeManager.IsWaitingForOpen=0;
+        }
         nativeManager.IsWaitingForSelection=1;
         Tick();
     };
@@ -410,6 +458,16 @@ int main() {
     finishCycle();
     assert(!goldRun && !View().IsDone && digs==initial+2);
     NativeExit();
+
+    OpenMine();
+    ClickAt(frame->panel.miningTab);
+    NativeExit();
+    assert(!goldRun);
+    nativeManager.IsWaitingForClose=1;
+    View().TimeClose=0.050f;
+    const int restoredTextures = nativeTextures;
+    Render();
+    assert(!View().HasClosed && nativeTextures == restoredTextures + 1);
 
     OpenMine();
     ClickAt(frame->panel.miningTab);
@@ -431,6 +489,12 @@ int main() {
     AcceptInfoHook.ptr=[](Manager*,oCInfo*){};
     AcceptInfo(&nativeManager,&options[1]);
     assert(!goldRun && handoff.State()==ChoiceHandoff::Phase::NativeOnly);
+    nativeManager.IsWaitingForOpen=1;
+    View().HasOpened=0;
+    View().TimeOpen=0.050f;
+    const int noProgressTextures = nativeTextures;
+    Render();
+    assert(!View().HasOpened && nativeTextures == noProgressTextures + 1);
     NativeExit();
 
 }

@@ -103,6 +103,8 @@ struct GoldRun {
     int instance, action;
     GoldCounters before;
     bool executing = false;
+    bool accepted = false;
+    bool tracedBackground = false;
 };
 std::optional<GoldRun> goldRun;
 
@@ -503,6 +505,7 @@ void __fastcall AcceptInfo(Manager* self, oCInfo* info) {
             UseNativeUI("auto-unexpected-action");
         } else {
             goldRun->executing = true;
+            goldRun->accepted = true;
         }
     }
     if (!goldRun && self == manager && info && self->Mode == Manager::INFO_MGR_MODE_INFO) handoff.Confirm();
@@ -606,18 +609,56 @@ void __fastcall EndInfoSession(Manager* self, void* edx) {
 // Keep the native draw traversal and its opening/closing bookkeeping.
 zCViewDialogChoice* suppressedChoice = nullptr;
 
+bool IsAutoChoiceView(const zCViewDraw* view) {
+    return goldRun && goldRun->accepted && manager && view == manager->DlgChoice && view != manager->DlgStatus
+        && (view == submittedView || view == boundView) && !loadDepth && ogame && player
+        && player == nativePlayer && ogame->GetGameWorld() == nativeWorld
+        && manager->Player == player && manager->Npc == player && manager->Mode == Manager::INFO_MGR_MODE_INFO
+        && !manager->IsDone && !manager->IsWaitingForEnd && player->GetInteractMob() == goldRun->mob
+        && !ogame->IsOnPause() && HasFocus() && !InventoryOwnsMouse() && MiningScript(*player) == "GOLDHACKEN";
+}
+
+void __fastcall AdvanceChoiceFX(zCViewFX*, void*);
+auto ChoiceFxHook = Union::CreateHook(SIGNATURE_OF(&zCViewFX::Blit),
+    &AdvanceChoiceFX, Union::HookType::Hook_Detours);
+void __fastcall AdvanceChoiceFX(zCViewFX* self, void* edx) {
+    if (!IsAutoChoiceView(self)) {
+        ChoiceFxHook(self, edx);
+        return;
+    }
+    // Update waits for the flags set by the original FX pass. Shorten only its local thresholds.
+    constexpr float maxTransition = 0.040f;
+    const auto open = self->DurationOpen;
+    const auto close = self->DurationClose;
+    if (manager->IsWaitingForOpen && self->TimeOpen > 0 && open > maxTransition)
+        self->DurationOpen = maxTransition;
+    if (manager->IsWaitingForClose && self->TimeClose > 0 && close > maxTransition)
+        self->DurationClose = maxTransition;
+    ChoiceFxHook(self, edx);
+    self->DurationOpen = open;
+    self->DurationClose = close;
+}
+
 void __fastcall PaintNativeTexture(zCViewDraw*, void*);
 auto NativeTextureHook = Union::CreateHook(SIGNATURE_OF(&zCViewDraw::BlitTexture),
     &PaintNativeTexture, Union::HookType::Hook_Detours);
 void __fastcall PaintNativeTexture(zCViewDraw* self, void* edx) {
-    if (self != suppressedChoice) NativeTextureHook(self, edx);
+    if (self == suppressedChoice) return;
+    if (IsAutoChoiceView(self)) {
+        if (!goldRun->tracedBackground) {
+            goldRun->tracedBackground = true;
+            TraceChoice("auto-choice-background", manager);
+        }
+        return;
+    }
+    NativeTextureHook(self, edx);
 }
 
 void __fastcall PaintNativeText(zCViewDialogChoice*, void*);
 auto NativeTextHook = Union::CreateHook(SIGNATURE_OF(&zCViewDialogChoice::BlitText),
     &PaintNativeText, Union::HookType::Hook_Detours);
 void __fastcall PaintNativeText(zCViewDialogChoice* self, void* edx) {
-    if (self != suppressedChoice) NativeTextHook(self, edx);
+    if (self != suppressedChoice && !IsAutoChoiceView(self)) NativeTextHook(self, edx);
 }
 
 template<class DrawNative>
@@ -668,7 +709,7 @@ auto InputHook = Union::CreateHook(reinterpret_cast<void*>(0x007A5590), &Dispatc
 int __cdecl DispatchInput(int key) {
     const int code = key & 0x7fff;
     if (key == KEY_ESCAPE && (frame || !handoff.OwnsUI())) UseNativeUI("escape");
-    if (goldRun && key == KEY_RETURN) UseNativeUI("manual-enter");
+    if (goldRun && (key == KEY_RETURN || key == KEY_NUMPADENTER)) UseNativeUI("manual-enter");
     if ((key == KEY_RETURN || key == KEY_NUMPADENTER) && (frame || !handoff.OwnsUI()))
         TraceChoice("native-enter", manager);
     if (code == KEY_UP || code == KEY_DOWN || code == KEY_LEFT || code == KEY_RIGHT) {
@@ -696,6 +737,7 @@ void SubmitChoice(zCViewDialogChoice& choice, int row) {
     TraceChoice(goldRun ? "auto-submit" : "manual-submit", manager, row);
     ReleaseView();
     const int handled = choice.HandleEvent(KEY_RETURN);
+    if (goldRun && handled) goldRun->accepted = true;
     TraceChoice(goldRun ? "auto-return" : "manual-return", manager, handled);
     if (!handled && handoff.State() == ChoiceHandoff::Phase::Pending) UseNativeUI("native-rejected");
 
