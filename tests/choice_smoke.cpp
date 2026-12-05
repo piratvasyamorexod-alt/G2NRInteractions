@@ -24,6 +24,9 @@ int main() {
         assert(dialog && !dialog->miningTab.w && dialog->frame.Bottom() < height - 60);
         auto mine = BuildPanel(width, height, 16, options, 3, measure, 144);
         assert(mine && mine->miningTab.w && mine->miningTab.Bottom() == mine->frame.y + 1);
+        assert(mine->miningTab.Right() == mine->frame.Right() - 12);
+        assert(mine->miningTab.Bottom() <= mine->close.y);
+        assert(!mine->Hit({mine->miningTab.x + 1, mine->miningTab.y + 1}));
         assert(mine->Hit({mine->close.x, mine->close.y}) == 3);
         assert(mine->Hit({mine->Row(0).x, mine->Row(0).y}) == 0);
         assert(!mine->Hit({mine->Row(0).Right(), mine->Row(0).y}));

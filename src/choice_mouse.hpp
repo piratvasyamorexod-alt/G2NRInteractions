@@ -1,0 +1,147 @@
+#pragma once
+
+// This adapter is included inside the G2A plug-in namespace.
+class ChoiceMouse {
+    InventoryMouse::MouseEvents events;
+    InventoryMouse::InventoryPointer cursor;
+    HWND window = nullptr, subclass = nullptr;
+    RECT client{};
+    zCInput* owner = nullptr;
+    bool active = false, listening = false, restoreDevice = false, center = true;
+    bool held = false;
+    static inline ChoiceMouse* current = nullptr;
+    bool ownPress = false, releaseSeen = false;
+
+    static void Reacquire() { reinterpret_cast<int(__cdecl*)()>(0x004D3D30)(); }
+
+    static bool Filter(UINT message) {
+        auto* self = current;
+        if (!self) return false;
+        switch (message) {
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDBLCLK:
+            if (!self->active && !self->ownPress) return false;
+            self->ownPress = true;
+            self->releaseSeen = false;
+            return true;
+        case WM_LBUTTONUP:
+            if (!self->active && !self->ownPress) return false;
+            if (self->ownPress) self->releaseSeen = true;
+            return true;
+        case WM_MOUSEWHEEL:
+            return self->active;
+        default:
+            return false;
+        }
+    }
+
+    static LRESULT CALLBACK WindowInput(HWND window, UINT message, WPARAM wp, LPARAM lp,
+                                        UINT_PTR id, DWORD_PTR data) {
+        auto& self = *reinterpret_cast<ChoiceMouse*>(data);
+        if (message == WM_NCDESTROY) {
+            RemoveWindowSubclass(window, WindowInput, id);
+            self.subclass = nullptr;
+        } else if (InventoryMouse::HasFocus(window)
+                   && (Filter(message) || (self.active && message == WM_MOUSEMOVE))) {
+            return 0;
+        }
+        return DefSubclassProc(window, message, wp, lp);
+    }
+
+    void StopWatching() {
+        events.Stop();
+        if (subclass) RemoveWindowSubclass(std::exchange(subclass, nullptr), WindowInput, 0);
+        if (current == this) current = nullptr;
+        window = nullptr;
+    }
+
+    std::optional<Point> ScreenPoint(std::optional<POINT> p) const {
+        if (!p || !screen || !PtInRect(&client, *p)) return std::nullopt;
+        return Point{MulDiv(p->x - client.left, screen->psizex, client.right - client.left),
+                     MulDiv(p->y - client.top, screen->psizey, client.bottom - client.top)};
+    }
+
+public:
+    ~ChoiceMouse() { StopWatching(); }
+
+    bool Prepare() {
+        const HWND root = InventoryMouse::WindowRoot(hWndApp);
+        if (!zinput || !InventoryMouse::HasFocus(root)) return false;
+        if (!InventoryMouse::ClientBounds(root, client)) return false;
+        if (!active) {
+            if (window && root != window) StopWatching();
+            window = root;
+            current = this;
+            events.Filter(Filter);
+            listening = events.Restart(window);
+            if (!subclass && GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId()
+                && SetWindowSubclass(window, WindowInput, 0, reinterpret_cast<DWORD_PTR>(this))) {
+                subclass = window;
+            }
+            if (!subclass && !listening) {
+                StopWatching();
+                return false;
+            }
+            owner = zinput;
+            restoreDevice = owner->GetDeviceEnabled(zINPUT_MOUSE) != 0;
+            cursor.Enter(window, client, std::exchange(center, false));
+            held = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            active = true;
+        }
+        if (zinput != owner) return false;
+        if (owner->GetDeviceEnabled(zINPUT_MOUSE)) {
+            owner->SetDeviceEnabled(zINPUT_MOUSE, FALSE);
+            Reacquire();
+        }
+        return true;
+    }
+
+    void Leave(bool nextInteraction = false) {
+        if (std::exchange(active, false)) {
+            cursor.Leave();
+            if (restoreDevice && owner && owner == zinput && !owner->GetDeviceEnabled(zINPUT_MOUSE)) {
+                owner->SetDeviceEnabled(zINPUT_MOUSE, TRUE);
+                if (InventoryMouse::HasFocus(window)) Reacquire();
+            }
+            restoreDevice = false;
+            owner = nullptr;
+            events.Discard();
+        }
+        if (nextInteraction) center = true;
+        if (!ownPress) StopWatching();
+    }
+
+    bool TakeFocusLoss() { return events.TakeFocusLoss(); }
+
+    bool BlocksNative() const {
+        return InventoryMouse::HasFocus(window) && (active || ownPress);
+    }
+
+    void AfterNativePoll() {
+        if (ownPress && (releaseSeen || !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))) {
+            ownPress = releaseSeen = false;
+            if (!active) StopWatching();
+        }
+    }
+
+    std::optional<Point> Position() const {
+        POINT p{};
+        if (!active || !InventoryMouse::HasFocus(window) || !GetCursorPos(&p)) return std::nullopt;
+        return ScreenPoint(p);
+    }
+
+    struct Actions {
+        std::optional<Point> click, wheelAt;
+        int wheel = 0;
+    };
+
+    Actions Take() {
+        const auto input = events.Take();
+        const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        const bool edge = down && !held;
+        held = down;
+        if (listening) return {ScreenPoint(input.leftClick), ScreenPoint(input.wheelPosition), input.wheel};
+        if (edge) ownPress = true;
+        return {edge ? Position() : std::nullopt, std::nullopt, 0};
+    }
+};

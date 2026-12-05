@@ -22,6 +22,7 @@ class MiningRun {
 
 public:
     bool Active() const { return site.has_value(); }
+    bool ObservedAction() const { return site && phase != Phase::Queued; }
     void Stop() { site.reset(); }
 
     bool Start(const MiningSite& target) {

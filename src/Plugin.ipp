@@ -1,5 +1,6 @@
 #include "choice_panel.hpp"
 #include "mining.hpp"
+#include "mouse_win32.hpp"
 
 #include <cstdint>
 #include <iterator>
@@ -18,6 +19,8 @@ constexpr unsigned long Hover = 0xFF272B1D;
 constexpr unsigned long Paper = 0xFFE7D3AB;
 constexpr unsigned long Bright = 0xFFFFE6B9;
 
+#include "choice_mouse.hpp"
+
 zCOLOR Ink(unsigned long value) {
     zCOLOR color;
     color.dword = value;
@@ -27,11 +30,15 @@ zCOLOR Ink(unsigned long value) {
 struct Visuals {
     zCView color{0, 0, 8192, 8192};
     zCView text{0, 0, 8192, 8192};
+    zCView pointer{0, 0, 8192, 8192};
 
     Visuals() {
         color.InsertBack(zSTRING("G2NRIAX_SOLID.TGA"));
         color.SetAlphaBlendFunc(zRND_ALPHA_FUNC_BLEND);
         color.SetTransparency(255);
+        pointer.InsertBack(zSTRING("G2NRI_CURSOR.TGA"));
+        pointer.SetAlphaBlendFunc(zRND_ALPHA_FUNC_BLEND);
+        pointer.SetTransparency(255);
     }
 
     void Fill(Box box, unsigned long ink) {
@@ -58,7 +65,7 @@ struct Frame {
     const zCFont* font{};
     Manager::zTInfoMgrMode mode{};
     int width{}, height{}, selected{};
-    int scrollDelta{};
+    int scrollDelta{}, subtitleCeiling{};
     int miningRow = -1;
     unsigned long bindingGeneration{};
     std::vector<std::string> choices;
@@ -67,7 +74,7 @@ struct Frame {
 
 std::optional<Frame> frame;
 std::unique_ptr<Visuals> visuals;
-ClickLatch click;
+ChoiceMouse mouse;
 Manager* manager = nullptr;
 int loadDepth = 0;
 bool rendering = false;
@@ -93,26 +100,31 @@ void StopMining() {
 void ReleaseView() {
     frame.reset();
     visuals.reset();
+    mouse.Leave();
 }
 
-bool HasFocus() {
-    const HWND foreground = GetForegroundWindow();
-    return hWndApp && foreground && GetAncestor(hWndApp, GA_ROOT) == GetAncestor(foreground, GA_ROOT);
-}
+bool HasFocus() { return InventoryMouse::HasFocus(hWndApp); }
 
-std::optional<Point> Pointer() {
-    RECT client{};
-    POINT p{};
-    if (!HasFocus() || !screen || !GetCursorPos(&p) || !ScreenToClient(hWndApp, &p)
-        || !GetClientRect(hWndApp, &client) || !PtInRect(&client, p)) return std::nullopt;
-    return Point{MulDiv(p.x, screen->psizex, client.right),
-                 MulDiv(p.y, screen->psizey, client.bottom)};
-}
-
-bool VisibleSubtitles() {
+int SubtitleCeiling() {
+    int ceiling = 0;
     for (const auto layer : {oCGame::GAME_VIEW_CONVERSATION, oCGame::GAME_VIEW_AMBIENT, oCGame::GAME_VIEW_CINEMA}) {
         auto* view = ogame->array_view[layer];
-        if (view && view->owner && view->textLines.GetNextInList()) return true;
+        if (!view || !view->owner) continue;
+        for (auto* node = view->textLines.GetNextInList(); node; node = node->GetNextInList()) {
+            const auto* line = node->GetData();
+            if (!line) continue;
+            const int top = (std::max)(1, view->pposy + view->nay(line->posy) - 8);
+            ceiling = ceiling ? (std::min)(ceiling, top) : top;
+        }
+    }
+    return ceiling;
+}
+
+bool InventoryOwnsMouse() {
+    if (player->inventory2.IsOpen() || zCMenu::GetActive()) return true;
+    for (auto* node = oCItemContainer::contList.GetNextInList(); node; node = node->GetNextInList()) {
+        auto* container = node->GetData();
+        if (container && container->IsOpen()) return true;
     }
     return false;
 }
@@ -139,18 +151,23 @@ std::string MiningScript(oCNpc& hero) {
     return result;
 }
 
-bool CanReplace(zCViewDialogChoice* choice) {
+bool CanPaint(zCViewDialogChoice* choice) {
     if (loadDepth || !manager || !choice || choice != manager->DlgChoice || !ogame || !player || !screen
-        || !zrenderer || !HasFocus() || ogame->IsOnPause() || player->inventory2.IsOpen()) return false;
-    if (manager->Player != player || !manager->Npc || manager->IsDone || !manager->IsWaitingForSelection
-        || manager->IsWaitingForEnd || manager->IsWaitingForScript || manager->IsWaitingForOpen
-        || manager->IsWaitingForClose) return false;
+        || !zrenderer || !HasFocus() || ogame->IsOnPause() || InventoryOwnsMouse()) return false;
+    if (manager->Player != player || !manager->Npc) return false;
     if (manager->Mode != Manager::INFO_MGR_MODE_INFO && manager->Mode != Manager::INFO_MGR_MODE_CHOICE) return false;
-    if (manager->Npc == player && MiningScript(*player).empty()) return false;
-    return choice->ViewParent && choice->HasOpened && !choice->HasClosed && choice->IsActive()
-        && !choice->HasFinished() && choice->GetEnableHandleEvent() && choice->ViewFont.Font
-        && choice->Choices > 0 && choice->Choices <= 96
-        && choice->ListTextLines.GetNumInList() == choice->Choices && !VisibleSubtitles();
+    const bool ownProduction = manager->Npc == player;
+    if (ownProduction && MiningScript(*player).empty()) return false;
+    if (!ownProduction && (manager->IsDone || manager->IsWaitingForEnd || manager->IsWaitingForScript)) return false;
+    return choice->ViewParent && choice->ViewFont.Font && choice->Choices > 0 && choice->Choices <= 96
+        && choice->ListTextLines.GetNumInList() == choice->Choices;
+}
+
+bool ReadyToChoose(zCViewDialogChoice& choice) {
+    return !manager->IsDone && manager->IsWaitingForSelection
+        && !manager->IsWaitingForEnd && !manager->IsWaitingForScript && !manager->IsWaitingForOpen
+        && !manager->IsWaitingForClose && choice.HasOpened && !choice.HasClosed && choice.IsActive()
+        && !choice.HasFinished() && choice.GetEnableHandleEvent();
 }
 
 std::string ExitDescriptor() {
@@ -212,7 +229,7 @@ std::optional<MineAction> CurrentMine(const zCViewDialogChoice& view, const std:
     if (!parser || manager->Npc != player || manager->Mode != Manager::INFO_MGR_MODE_INFO || boundView != &view)
         return std::nullopt;
     auto* mob = player->GetInteractMob();
-    if (!mob || !mob->IsInState(player, 1)) return std::nullopt;
+    if (!mob) return std::nullopt;
     const auto name = MiningScript(*player);
     const auto production = ScriptInt("PLAYER_MOBSI_PRODUCTION", false);
     if (name.empty() || !production) return std::nullopt;
@@ -236,9 +253,11 @@ std::optional<MineAction> CurrentMine(const zCViewDialogChoice& view, const std:
 }
 
 bool SameVein() {
-    return runningSite && ogame && player && runningSite->world == ogame->GetGameWorld()
-        && runningSite->player == player && runningSite->mob == player->GetInteractMob()
-        && ScriptInt("PLAYER_MOBSI_PRODUCTION", false) == runningSite->production;
+    if (!runningSite || !ogame || !player || runningSite->world != ogame->GetGameWorld()
+        || runningSite->player != player || ScriptInt("PLAYER_MOBSI_PRODUCTION", false) != runningSite->production)
+        return false;
+    const auto* mob = player->GetInteractMob();
+    return runningSite->mob == mob || (!mob && mining.ObservedAction());
 }
 
 std::string MiningLabel(bool active) {
@@ -265,24 +284,24 @@ bool SameChoices(const Frame& snapshot, zCViewDialogChoice& choice) {
 }
 
 void PaintCursor(Point point) {
+    auto& sprite = visuals->pointer;
+    if (!sprite.backTex) return;
     CURSORINFO cursor{};
     cursor.cbSize = sizeof(cursor);
-    if (GetCursorInfo(&cursor) && (cursor.flags & CURSOR_SHOWING)) return;
-    for (int y = 0; y < 15; ++y) {
-        const int width = y < 10 ? y + 1 : (y < 12 ? 6 : 3);
-        const int x = point.x + (y >= 12 ? 4 : 0);
-        const int sy = point.y + y;
-        visuals->Fill({x, sy, (std::min)(width, screen->psizex - x), sy < screen->psizey ? 1 : 0}, Border);
-        if (y > 1 && y < 13)
-            visuals->Fill({x + 1, sy, (std::min)(width - 2, screen->psizex - x - 1), sy < screen->psizey ? 1 : 0}, Bright);
-    }
+    if (GetCursorInfo(&cursor) && (cursor.flags & CURSOR_SHOWING) && cursor.hCursor) return;
+    const int size = std::clamp(screen->psizey / 42, 16, 48);
+    sprite.pposx = point.x;
+    sprite.pposy = point.y;
+    sprite.psizex = sprite.psizey = size;
+    sprite.Blit();
 }
 
 void PaintChoice(const Frame& current, zCFont* font) {
     auto& view = *visuals;
     const auto& panel = current.panel;
     const auto box = panel.frame;
-    const auto point = Pointer();
+    const auto point = mouse.Position();
+    const bool overTab = point && panel.miningTab.Contains(*point);
     const auto hovered = point && !panel.close.Contains(*point) ? panel.Hit(*point) : std::nullopt;
 
     const auto alpha = zrenderer->GetAlphaBlendSource();
@@ -301,9 +320,9 @@ void PaintChoice(const Frame& current, zCFont* font) {
     for (int i = 0; i < panel.capacity && i + panel.offset < static_cast<int>(panel.lines.size()); ++i) {
         const auto& line = panel.lines[i + panel.offset];
         const auto row = panel.Row(i);
-        if (line.choice == current.selected) view.Fill(row, Selected);
+        if (!overTab && line.choice == current.selected) view.Fill(row, Selected);
         else if (hovered == line.choice) view.Fill(row, Hover);
-        view.Text(row, line.text, line.choice == current.selected || hovered == line.choice ? Bright : Paper);
+        view.Text(row, line.text, (!overTab && line.choice == current.selected) || hovered == line.choice ? Bright : Paper);
     }
     if (const int max = panel.MaxOffset()) {
         const int height = box.h - 2 * panel.padding;
@@ -345,10 +364,11 @@ void PaintChoice(const Frame& current, zCFont* font) {
     }
 }
 
-bool ReplaceChoice(zCViewDialogChoice& view) {
+bool PrepareChoice(zCViewDialogChoice& view) {
     auto* font = view.ViewFont.Font;
+    const int ceiling = SubtitleCeiling();
     if (!frame || !SameSession(*frame, &view) || !SameChoices(*frame, view)
-        || frame->bindingGeneration != bindingGeneration) {
+        || frame->bindingGeneration != bindingGeneration || frame->subtitleCeiling != ceiling) {
         frame.reset();
         std::vector<std::string> choices;
         choices.reserve(view.Choices);
@@ -364,14 +384,13 @@ bool ReplaceChoice(zCViewDialogChoice& view) {
         };
         const auto mine = CurrentMine(view, choices);
         const int tabWidth = mine ? (std::max)(measure(MiningLabel(false)), measure(MiningLabel(true))) : 0;
-        auto panel = BuildPanel(screen->psizex, screen->psizey, font->GetFontY(), choices, exit, measure, tabWidth);
+        auto panel = BuildPanel(screen->psizex, screen->psizey, font->GetFontY(), choices, exit, measure, tabWidth, ceiling);
         if (!panel && tabWidth)
-            panel = BuildPanel(screen->psizex, screen->psizey, font->GetFontY(), choices, exit, measure);
+            panel = BuildPanel(screen->psizex, screen->psizey, font->GetFontY(), choices, exit, measure, 0, ceiling);
         if (!panel) return false;
         panel->Follow(view.ChoiceSelected);
-        click.SuppressHeld((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
         frame.emplace(Frame{&view, manager->Npc, manager->Info, ogame->GetGameWorld(), font, manager->Mode,
-                            screen->psizex, screen->psizey, view.ChoiceSelected, 0,
+                            screen->psizex, screen->psizey, view.ChoiceSelected, 0, ceiling,
                             mine && panel->miningTab.w ? mine->row : -1, bindingGeneration,
                             std::move(choices), std::move(*panel)});
     }
@@ -383,9 +402,7 @@ bool ReplaceChoice(zCViewDialogChoice& view) {
     auto& panel = frame->panel;
     panel.offset = std::clamp(panel.offset + std::exchange(frame->scrollDelta, 0), 0, panel.MaxOffset());
     if (!visuals) visuals = std::make_unique<Visuals>();
-    if (!visuals->color.backTex) return false;
-    PaintChoice(*frame, font);
-    return true;
+    return visuals->color.backTex != nullptr;
 }
 
 // Capture the actual information entry as the native choice list is built.
@@ -396,6 +413,7 @@ void __fastcall CollectOptions(Manager* self, void* edx) {
         CollectHook(self, edx);
         return;
     }
+    manager = self;
     collector = self;
     pendingInfo = nullptr;
     bindings.clear();
@@ -437,13 +455,15 @@ void __fastcall AddOption(zCViewDialogChoice* view, zSTRING& text, int value) {
     }
 }
 
-void __fastcall ExecuteInfo(oCInfo*, void*);
-auto ExecuteHook = Union::CreateHook(SIGNATURE_OF(&oCInfo::Info), &ExecuteInfo, Union::HookType::Hook_Detours);
-void __fastcall ExecuteInfo(oCInfo* info, void* edx) {
-    const bool observed = mining.BeginAction(info->instance, info->pd.information);
+void __fastcall AcceptInfo(Manager*, oCInfo*);
+auto AcceptInfoHook = Union::CreateHook(
+    SIGNATURE_OF(&Manager::OnInfo, void(__fastcall Manager::*)(oCInfo*)),
+    &AcceptInfo, Union::HookType::Hook_Detours);
+void __fastcall AcceptInfo(Manager* self, oCInfo* info) {
+    const bool dispatched = info && mining.BeginAction(info->instance, info->pd.information);
     if (!mining.Active()) runningSite.reset();
-    ExecuteHook(info, edx);
-    if (observed) {
+    AcceptInfoHook(self, info);
+    if (dispatched) {
         mining.CompleteAction(SameVein());
         if (!mining.Active()) runningSite.reset();
     }
@@ -457,7 +477,7 @@ void QueueNativeSelection(zCViewDialogChoice& view, int row) {
 }
 
 bool CurrentFrame(zCViewDialogChoice* choice) {
-    return frame && CanReplace(choice) && SameSession(*frame, choice) && SameChoices(*frame, *choice)
+    return frame && CanPaint(choice) && SameSession(*frame, choice) && SameChoices(*frame, *choice)
         && frame->bindingGeneration == bindingGeneration;
 }
 
@@ -468,47 +488,72 @@ void __fastcall TrackManager(Manager* self, void* edx) {
     UpdateHook(self, edx);
     auto* choice = self->DlgChoice;
     if (frame && !CurrentFrame(choice)) ReleaseView();
-    if (!mining.Active()) return;
-    if (!HasFocus() || !SameVein() || self->IsDone
-        || self->Npc != player || self->Mode != Manager::INFO_MGR_MODE_INFO) {
-        StopMining();
-        return;
-    }
-    // Only advance from a live menu already rendered once after the previous submission.
-    if (!frame) return;
-    const auto mine = CurrentMine(*choice, frame->choices);
-    if (!mine || mine->row != frame->miningRow || !mining.Next(mine->site)) {
-        StopMining();
-        return;
-    }
-    QueueNativeSelection(*choice, mine->row);
+    if (mining.Active() && (!HasFocus() || !SameVein())) StopMining();
 }
 
 void __fastcall EndInfoSession(Manager*, void*);
 auto EndInfoHook = Union::CreateHook(SIGNATURE_OF(&Manager::OnTermination), &EndInfoSession, Union::HookType::Hook_Detours);
 void __fastcall EndInfoSession(Manager* self, void* edx) {
-    StopMining();
-    ReleaseView();
-    bindings.clear();
-    boundView = nullptr;
+    const auto generation = bindingGeneration;
     EndInfoHook(self, edx);
+    const bool stillWorking = SameVein();
+    if (!stillWorking) StopMining();
+    ReleaseView();
+    if (!stillWorking) mouse.Leave(true);
+    if (generation == bindingGeneration) {
+        bindings.clear();
+        boundView = nullptr;
+    }
 }
 
-void __fastcall DrawChoice(zCViewPrint*, void*);
-auto DrawHook = Union::CreateHook(SIGNATURE_OF(&zCViewPrint::Blit), &DrawChoice, Union::HookType::Hook_Detours);
-void __fastcall DrawChoice(zCViewPrint* self, void* edx) {
+// Keep the native draw traversal and its opening/closing bookkeeping.
+zCViewDialogChoice* suppressedChoice = nullptr;
+
+void __fastcall PaintNativeTexture(zCViewDraw*, void*);
+auto NativeTextureHook = Union::CreateHook(SIGNATURE_OF(&zCViewDraw::BlitTexture),
+    &PaintNativeTexture, Union::HookType::Hook_Detours);
+void __fastcall PaintNativeTexture(zCViewDraw* self, void* edx) {
+    if (self != suppressedChoice) NativeTextureHook(self, edx);
+}
+
+void __fastcall PaintNativeText(zCViewDialogChoice*, void*);
+auto NativeTextHook = Union::CreateHook(SIGNATURE_OF(&zCViewDialogChoice::BlitText),
+    &PaintNativeText, Union::HookType::Hook_Detours);
+void __fastcall PaintNativeText(zCViewDialogChoice* self, void* edx) {
+    if (self != suppressedChoice) NativeTextHook(self, edx);
+}
+
+template<class DrawNative>
+void DrawChoicePass(zCViewDraw* self, DrawNative native) {
     auto* choice = manager ? manager->DlgChoice : nullptr;
-    if (rendering && self == choice && CanReplace(choice) && ReplaceChoice(*choice)) {
-        drewChoice = true;
+    if (!choice || self != choice || suppressedChoice == choice || !CanPaint(choice) || !PrepareChoice(*choice)) {
+        native();
         return;
     }
-    DrawHook(self, edx);
+    const auto previous = std::exchange(suppressedChoice, choice);
+    native();
+    suppressedChoice = previous;
+    if (!frame) return;
+    mouse.Prepare();
+    PaintChoice(*frame, choice->ViewFont.Font);
+    drewChoice = true;
+}
+
+void __fastcall DrawChoice(zCViewDraw*, void*);
+auto DrawHook = Union::CreateHook(SIGNATURE_OF(&zCViewDraw::Draw), &DrawChoice, Union::HookType::Hook_Detours);
+void __fastcall DrawChoice(zCViewDraw* self, void* edx) {
+    DrawChoicePass(self, [&] { DrawHook(self, edx); });
+}
+
+void __fastcall BlitChoice(zCViewPrint*, void*);
+auto BlitHook = Union::CreateHook(SIGNATURE_OF(&zCViewPrint::Blit), &BlitChoice, Union::HookType::Hook_Detours);
+void __fastcall BlitChoice(zCViewPrint* self, void* edx) {
+    DrawChoicePass(self, [&] { BlitHook(self, edx); });
 }
 
 void __fastcall GameRender(oCGame*, void*);
 auto RenderHook = Union::CreateHook(SIGNATURE_OF(&oCGame::Render), &GameRender, Union::HookType::Hook_Detours);
 void __fastcall GameRender(oCGame* game, void* edx) {
-    click.Poll((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
     const bool outer = !rendering && game == ogame;
     if (outer) {
         rendering = true;
@@ -522,44 +567,85 @@ void __fastcall GameRender(oCGame* game, void* edx) {
 }
 
 int __cdecl DispatchInput(int);
-// The G2A header exposes this function, but its static signature is absent from the registration table.
 auto InputHook = Union::CreateHook(reinterpret_cast<void*>(0x007A5590), &DispatchInput, Union::HookType::Hook_Detours);
 int __cdecl DispatchInput(int key) {
-    if (key == KEY_ESCAPE || key == KEY_RETURN || key == KEY_NUMPADENTER) StopMining();
-    if (key != MOUSE_BUTTONLEFT && key != MOUSE_WHEELUP && key != MOUSE_WHEELDOWN) return InputHook(key);
-    if (key == MOUSE_BUTTONLEFT && click.Blocks()) return TRUE;
-    auto* choice = manager ? manager->DlgChoice : nullptr;
-    if (!CurrentFrame(choice)) return InputHook(key);
-
-    const auto point = Pointer();
-    if (key != MOUSE_BUTTONLEFT) {
-        if (!point || !frame->panel.frame.Contains(*point)) return InputHook(key);
-        frame->scrollDelta = std::clamp(frame->scrollDelta + (key == MOUSE_WHEELUP ? -3 : 3), -96, 96);
-        return TRUE;
+    const int code = key & 0x7fff;
+    if (code == KEY_ESCAPE || code == KEY_RETURN || code == KEY_NUMPADENTER) StopMining();
+    if (code == MOUSE_BUTTONLEFT || code == MOUSE_WHEELUP || code == MOUSE_WHEELDOWN) {
+        auto* choice = manager ? manager->DlgChoice : nullptr;
+        if (mouse.BlocksNative() || CurrentFrame(choice)) return TRUE;
     }
-    if (!click.Press() || !point) return TRUE;
-    if (frame->panel.miningTab.Contains(*point)) {
+    return InputHook(key);
+}
+
+void ClickChoice(zCViewDialogChoice& choice, Point point) {
+    if (frame->panel.miningTab.Contains(point)) {
         if (mining.Active()) {
             StopMining();
-            return TRUE;
+            return;
         }
-        const auto mine = CurrentMine(*choice, frame->choices);
-        if (mine && mine->row == frame->miningRow && mining.Start(mine->site)) {
+        const auto mine = CurrentMine(choice, frame->choices);
+        if (mine && mine->row == frame->miningRow && player->GetInteractMob()->IsInState(player, 1)
+            && mining.Start(mine->site)) {
             runningSite = mine->site;
-            QueueNativeSelection(*choice, mine->row);
+            QueueNativeSelection(choice, mine->row);
         }
-        return TRUE;
+        return;
     }
-    const auto selected = frame->panel.Hit(*point);
-    if (!selected) return TRUE;
-    if (frame->panel.close.Contains(*point)
-        && ExitIndex(frame->choices, manager->IndexBye, ExitDescriptor()) != *selected) return TRUE;
-    // Leave all execution and termination to the same callback as the native keyboard.
+    const auto selected = frame->panel.Hit(point);
+    if (!selected) return;
+    if (frame->panel.close.Contains(point)
+        && ExitIndex(frame->choices, manager->IndexBye, ExitDescriptor()) != *selected) return;
     StopMining();
-    choice->Select(*selected);
+    choice.Select(*selected);
     ReleaseView();
-    choice->HandleEvent(KEY_RETURN);
-    return TRUE;
+    choice.HandleEvent(KEY_RETURN);
+}
+
+void __cdecl PollChoice();
+auto PollHook = Union::CreateHook(reinterpret_cast<void*>(0x007A55C0), &PollChoice, Union::HookType::Hook_Detours);
+void __cdecl PollChoice() {
+    auto* choice = manager ? manager->DlgChoice : nullptr;
+    const bool lostFocus = mouse.TakeFocusLoss();
+    if (!CurrentFrame(choice) || lostFocus) {
+        if (lostFocus || !HasFocus()) StopMining();
+        mouse.Leave();
+    } else {
+        mouse.Prepare();
+    }
+    PollHook();
+    mouse.AfterNativePoll();
+
+    choice = manager ? manager->DlgChoice : nullptr;
+    if (mouse.TakeFocusLoss()) {
+        StopMining();
+        mouse.Leave();
+        return;
+    }
+    if (!CurrentFrame(choice)) return;
+    const auto actions = mouse.Take();
+    if (!ReadyToChoose(*choice)) return;
+    // Resolve the click against the last painted frame, before applying wheel movement.
+    if (actions.click) {
+        ClickChoice(*choice, *actions.click);
+        return;
+    }
+    if (actions.wheelAt && frame->panel.frame.Contains(*actions.wheelAt))
+        frame->scrollDelta = std::clamp(frame->scrollDelta - 3 * actions.wheel, -96, 96);
+
+    if (!mining.Active()) return;
+    if (!SameVein()) {
+        StopMining();
+        return;
+    }
+    // A replacement view can have a different index. Only select a freshly bound action.
+    const auto mine = CurrentMine(*choice, frame->choices);
+    if (!mine || mine->row != frame->miningRow || !player->GetInteractMob()->IsInState(player, 1)
+        || !mining.Next(mine->site)) {
+        StopMining();
+        return;
+    }
+    QueueNativeSelection(*choice, mine->row);
 }
 
 struct LoadScope {
@@ -567,6 +653,7 @@ struct LoadScope {
         ++loadDepth;
         StopMining();
         ReleaseView();
+        mouse.Leave(true);
         bindings.clear();
         boundView = nullptr;
     }

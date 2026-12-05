@@ -32,6 +32,7 @@ struct Panel {
     }
 
     std::optional<int> Hit(Point point) const {
+        if (miningTab.Contains(point)) return std::nullopt;
         if (exit >= 0 && close.Contains(point)) return exit;
         for (int i = 0; i < capacity && offset + i < static_cast<int>(lines.size()); ++i) {
             if (Row(i).Contains(point)) return lines[offset + i].choice;
@@ -72,7 +73,7 @@ inline int ExitIndex(const std::vector<std::string>& choices, int nativeBye, std
 template<class Measure>
 std::optional<Panel> BuildPanel(int width, int height, int fontHeight,
                                 const std::vector<std::string>& choices, int exit, Measure measure,
-                                int miningTabTextWidth = 0) {
+                                int miningTabTextWidth = 0, int subtitleCeiling = 0) {
     if (width < 400 || height < 300 || fontHeight < 6 || fontHeight > 64 || choices.empty()) return std::nullopt;
     Panel panel;
     panel.exit = exit;
@@ -105,11 +106,12 @@ std::optional<Panel> BuildPanel(int width, int height, int fontHeight,
     }
 
     // Above the maximum hotbar footprint, with room for HUD and safe edges.
-    const int floor = height - (std::clamp(height / 18, 35, 72) + std::clamp(height / 60, 8, 28) + 32);
+    int floor = height - (std::clamp(height / 18, 35, 72) + std::clamp(height / 60, 8, 28) + 32);
+    if (subtitleCeiling > 0) floor = (std::min)(floor, subtitleCeiling);
     const int tabHeight = miningTabTextWidth > 0 ? panel.rowHeight + 4 : 0;
+    const int usable = (std::min)(height / 3, floor - height / 2);
     panel.capacity = (std::min)({static_cast<int>(panel.lines.size()), 9,
-                                ((std::min)(height / 3, floor - height / 2)
-                                 - 2 * panel.padding - tabHeight) / panel.rowHeight});
+                                (usable - 2 * panel.padding - tabHeight) / panel.rowHeight});
     if (panel.capacity < 2 && static_cast<int>(panel.lines.size()) > panel.capacity) return std::nullopt;
     if (panel.capacity <= 0) return std::nullopt;
     const int panelHeight = panel.capacity * panel.rowHeight + 2 * panel.padding;
@@ -119,7 +121,7 @@ std::optional<Panel> BuildPanel(int width, int height, int fontHeight,
                        panel.frame.y + panel.padding, panel.rowHeight, panel.rowHeight};
     }
     if (tabHeight && miningTabTextWidth + 24 <= panel.frame.w - 24)
-        panel.miningTab = {panel.frame.x + 12, panel.frame.y - tabHeight + 1,
+        panel.miningTab = {panel.frame.Right() - 12 - (miningTabTextWidth + 24), panel.frame.y - tabHeight + 1,
                            miningTabTextWidth + 24, tabHeight};
     return panel;
 }
