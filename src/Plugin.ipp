@@ -160,14 +160,14 @@ void DropFrame() {
     frame.reset();
 }
 
-void ReleasePointer(bool recenter = false) {
-    if (ui) ui->mouse.Leave(recenter);
+void ReleasePointer() {
+    if (ui) ui->mouse.Leave();
 }
 
-void ReleaseView(bool recenter = false) {
+void ReleaseView() {
     DropFrame();
     pointerSession.reset();
-    ReleasePointer(recenter);
+    ReleasePointer();
     if (ui) ui->visuals.reset();
     lastPointer.reset();
     keyboardHighlight = true;
@@ -728,7 +728,7 @@ void __fastcall StartInfoSession(Manager* self, oCNpc* npc) {
         bindings.clear();
         boundView = nullptr;
         ResetHandoff();
-        ReleaseView(true);
+        ReleaseView();
     }
     SetNpcHook(self, npc);
 }
@@ -1039,7 +1039,7 @@ void ResetSession() {
     collector = nullptr;
     pendingInfo = nullptr;
     ResetHandoff();
-    ReleaseView(true);
+    ReleaseView();
 }
 
 struct LoadScope {

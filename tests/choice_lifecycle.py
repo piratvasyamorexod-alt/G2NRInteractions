@@ -1,4 +1,4 @@
-"""Compile the production adapter against an instrumented native-choice model."""
+"""Compile the production adapter against instrumented engine and Win32 boundaries."""
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -7,32 +7,39 @@ root = Path(__file__).resolve().parents[1]
 with TemporaryDirectory() as output:
     directory = Path(output)
     adapter = (root / "src/Plugin.ipp").read_text()
-    adapter = adapter.replace('#include "mouse_win32.hpp"', '')
+    adapter = adapter.replace('#include "mouse_win32.hpp"', '#include "mock_mouse_win32.hpp"')
     adapter = adapter.replace('#include "choice_trace.hpp"', 'void TraceChoice(const char*, const Manager*, int = -1) {}')
-    adapter = adapter.replace('#include "choice_mouse.hpp"', r'''
-class ChoiceMouse {
-    bool active=false, ownPress=false, release=false, activation=false;
-    std::optional<Point> queued;
+    win32 = (root / "src/mouse_win32.hpp").read_text()
+    win32 = win32.replace('#include <Windows.h>', '').replace('#include <commctrl.h>', '')
+    win32 = win32.replace('#pragma comment(lib, "comctl32.lib")', '')
+    # Keep the actual pointer implementation and ChoiceMouse lifecycle. Supply
+    # mouse messages at the event queue boundary, in place of Windows callbacks.
+    first = win32.index("class MouseEvents")
+    last = win32.index("class InventoryPointer", first)
+    event_stub = r'''
+class MouseEvents {
+    bool (*filter)(UINT) = nullptr;
+    bool activation = false;
+    std::optional<POINT> queued;
 public:
-    ChoiceMouse(){assert(engineAlive);++liveMouseOwners;}
-    ~ChoiceMouse(){assert(engineAlive && !active);--liveMouseOwners;}
-    bool selecting=false;
-    bool Prepare(bool take){active=true;selecting=take;return true;}
-    void DiscardChoices(){queued.reset();}
-    bool Selecting()const{return selecting;}
-    void Leave(bool=false){active=false;selecting=false;queued.reset();}
+    static inline MouseEvents* active = nullptr;
+    struct State { std::optional<POINT> leftClick, wheelPosition; int wheel = 0; };
+    MouseEvents(){assert(mock::engineAlive);++mock::liveMouseOwners;}
+    ~MouseEvents(){assert(mock::engineAlive && active!=this);--mock::liveMouseOwners;}
+    void Filter(bool (*callback)(UINT)){filter=callback;}
+    bool Restart(HWND){active=this;return true;}
+    void Stop(){if(active==this)active=nullptr;Discard();}
+    void Discard(){queued.reset();}
     bool TakeFocusLoss(){return std::exchange(activation,false);}
     void SignalActivation(){activation=true;}
-    bool BlocksNative()const{return active||ownPress;}
-    bool IsActive()const{return active;}
-    void AfterNativePoll(){if(release) ownPress=release=false;}
-    std::optional<Point> Position()const{return active?std::optional<Point>{{cursor.x,cursor.y}}:std::nullopt;}
-    struct Actions {std::optional<Point> click,wheelAt;int wheel;};
-    Actions Take(){return {std::exchange(queued,std::nullopt),{},0};}
-    void Inject(Point p){queued=p;ownPress=true;release=false;}
-    void Release(){release=true;}
+    void Inject(POINT point){queued=point;assert(filter(WM_LBUTTONDOWN));}
+    void Release(){assert(filter(WM_LBUTTONUP));}
+    State Take(){return {std::exchange(queued,std::nullopt),{},0};}
 };
-''')
+
+'''
+    win32 = win32[:first] + event_stub + win32[last:]
+    (directory / "mock_mouse_win32.hpp").write_text(win32)
     (directory / "Plugin.ipp").write_text(adapter)
     exe = directory / "choice-lifecycle"
     subprocess.run(["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",

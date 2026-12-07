@@ -6,6 +6,7 @@
 #include <vector>
 #include <cstdint>
 #define __fastcall
+#define CALLBACK
 #define __cdecl
 #define SIGNATURE_OF(...) nullptr
 #define GOTHIC_NAMESPACE mock
@@ -24,6 +25,20 @@ constexpr int KEY_ESCAPE=1,KEY_RETURN=28,KEY_NUMPADENTER=156,KEY_UP=200,KEY_DOWN
 constexpr int zPAR_TYPE_INT=2,zPAR_TYPE_STRING=3,zPAR_TYPE_FUNC=5,zPAR_FLAG_CONST=1,zPAR_FLAG_CLASSVAR=4;
 constexpr int zRND_ALPHA_FUNC_BLEND=1,zRND_ALPHA_SOURCE_MATERIAL=2;
 using HWND=void*;
+using HCURSOR=void*;
+using HMODULE=void*;
+using LPCWSTR=const wchar_t*;
+using LRESULT=long;
+using UINT=unsigned;
+using WPARAM=std::uintptr_t;
+using LPARAM=std::intptr_t;
+using UINT_PTR=std::uintptr_t;
+using DWORD_PTR=std::uintptr_t;
+using Subclass=LRESULT(*)(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
+constexpr UINT WM_NCDESTROY=1, WM_SETCURSOR=2, WM_MOUSEMOVE=3, WM_LBUTTONDOWN=4,
+    WM_LBUTTONDBLCLK=5, WM_LBUTTONUP=6, WM_MOUSEWHEEL=7, HTCLIENT=1;
+constexpr int GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS=1, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT=2;
+constexpr int zINPUT_MOUSE=2;
 using zBOOL=int;
 struct POINT{int x,y;};
 struct RECT{int left,top,right,bottom;};
@@ -33,6 +48,31 @@ std::uint64_t now=0;
 std::uint64_t GetTickCount64(){return now;}
 int nativeHandlers=0;
 POINT cursor{};
+RECT clipping{-400,-400,3000,2000};
+int nativeCursorCount=-1, cursorWarps=0, deviceChanges=0;
+bool useSystemCursor=false;
+struct zCInput {
+    bool enabled=true;
+    int GetDeviceEnabled(int device){assert(device==zINPUT_MOUSE);return enabled;}
+    void SetDeviceEnabled(int device,int on){assert(device==zINPUT_MOUSE);enabled=on!=0;++deviceChanges;}
+} input;
+zCInput* zinput=&input;
+
+bool ClientToScreen(HWND,POINT*){return true;}
+bool GetClipCursor(RECT* r){*r=clipping;return true;}
+bool ClipCursor(const RECT* r){clipping=*r;return true;}
+HCURSOR SetCursor(HCURSOR cursor){return cursor;}
+int ShowCursor(int show){return nativeCursorCount += show ? 1 : -1;}
+bool SetCursorPos(int x,int y){cursor={x,y};++cursorWarps;return true;}
+bool GetModuleHandleExW(int,LPCWSTR,HMODULE*){return false;}
+LPCWSTR MAKEINTRESOURCEW(int){return nullptr;}
+HCURSOR LoadCursorW(HMODULE,LPCWSTR){return reinterpret_cast<HCURSOR>(3);}
+unsigned GetWindowThreadProcessId(HWND,void*){return 1;}
+unsigned GetCurrentThreadId(){return 1;}
+bool SetWindowSubclass(HWND,Subclass,UINT_PTR,DWORD_PTR){return true;}
+bool RemoveWindowSubclass(HWND,Subclass,UINT_PTR){return true;}
+LRESULT DefSubclassProc(HWND,UINT,WPARAM,LPARAM){return 0;}
+unsigned LOWORD(LPARAM value){return static_cast<unsigned>(value)&0xffff;}
 HWND hWndApp=reinterpret_cast<HWND>(1);
 HWND GetForegroundWindow(){return focus?hWndApp:nullptr;}
 HWND GetAncestor(HWND wnd,int){return wnd;}
@@ -42,7 +82,11 @@ bool GetClientRect(HWND,RECT* p){*p={0,0,1920,1080};return true;}
 bool PtInRect(const RECT* r,POINT p){return p.x>=0&&p.x<r->right&&p.y>=0&&p.y<r->bottom;}
 int MulDiv(int a,int b,int c){return a*b/c;}
 int GetAsyncKeyState(int){return down?0x8000:0;}
-bool GetCursorInfo(CURSORINFO*){return true;}
+bool GetCursorInfo(CURSORINFO* info){
+    info->flags=useSystemCursor && nativeCursorCount>=0 ? CURSOR_SHOWING : 0;
+    info->hCursor=info->flags ? reinterpret_cast<void*>(3) : nullptr;
+    return true;
+}
 int WideCharToMultiByte(int,int,const wchar_t*,int,char* output,int size,void*,void*){
     std::strncpy(output,"Mine all",size);return 9;
 }
@@ -197,12 +241,9 @@ struct Parser{
 } parserStorage;
 Parser* parser=&parserStorage;
 }
-namespace InventoryMouse {
-bool HasFocus(void*) { return mock::focus; }
-}
-#include "Plugin.ipp"
-
 using namespace mock;
+
+#include "Plugin.ipp"
 
 bool PointerActive() { return ui && ui->mouse.IsActive(); }
 
@@ -224,10 +265,10 @@ void Tick() { TrackManager(&nativeManager, nullptr); }
 auto& View() { return *nativeManager.DlgChoice; }
 
 void ClickAt(G2Interactions::Box box) {
-    ui->mouse.Inject({box.x + 1, box.y + 1});
+    InventoryMouse::MouseEvents::active->Inject({box.x + 1, box.y + 1});
     PollChoice();
     assert(DispatchInput(MOUSE_BUTTONLEFT | 0x8000) == TRUE);
-    ui->mouse.Release();
+    InventoryMouse::MouseEvents::active->Release();
 }
 
 void OpenMine() {
@@ -410,7 +451,7 @@ int main(int argc, char** argv) {
     Render();
     assert(keyboardHighlight && nativeArrows==1);
     ClickAt(row);
-    assert(frame && !frame->interactive && PointerActive() && !ui->mouse.Selecting());
+    assert(frame && !frame->interactive && PointerActive() && input.enabled);
     complete();
     assert(exits==1 && digs==0);
     Render();
@@ -427,7 +468,7 @@ int main(int argc, char** argv) {
     OpenMine();
     ClickAt(frame->panel.Row(1));
     assert(handoff.State()==ChoiceHandoff::Phase::Pending && View().IsDone);
-    assert(frame && !frame->interactive && PointerActive() && !ui->mouse.Selecting());
+    assert(frame && !frame->interactive && PointerActive() && input.enabled);
     now+=1600;
     Tick(); Render();
     assert(handoff.State()==ChoiceHandoff::Phase::NativeOnly && !frame && nativeTextures>0);
@@ -464,7 +505,7 @@ int main(int argc, char** argv) {
     nativeManager.IsWaitingForScript=1;
     now+=1600;
     Tick(); Render();
-    assert(handoff.State()==ChoiceHandoff::Phase::Confirmed && PointerActive() && !ui->mouse.Selecting());
+    assert(handoff.State()==ChoiceHandoff::Phase::Confirmed && PointerActive() && input.enabled);
     ExitInfoSession(&nativeManager,nullptr);
     NativeExit();
     // Native acceptance, inactive-window signal while foreground remains the game,
@@ -477,7 +518,7 @@ int main(int argc, char** argv) {
     assert(goldRun && handoff.State()==ChoiceHandoff::Phase::Pending);
     nativeManager.IsWaitingForSelection=0;
     nativeManager.IsWaitingForClose=1;
-    ui->mouse.SignalActivation();
+    InventoryMouse::MouseEvents::active->SignalActivation();
     PollChoice();
     assert(goldRun && handoff.State()==ChoiceHandoff::Phase::Pending);
     const int texturesBefore = nativeTextures;
@@ -575,7 +616,7 @@ int main(int argc, char** argv) {
     ReleaseView();
     CollectOptions(&nativeManager,nullptr);
     Render();
-    assert(frame->panel.miningTab.w > 0 && !frame->interactive && PointerActive() && !ui->mouse.Selecting());
+    assert(frame->panel.miningTab.w > 0 && !frame->interactive && PointerActive() && input.enabled);
     assert(drawnBoxes.front()[2] == fullPanel.w / 2 && nativeTextures == firstGoldTextures);
     assert(drawnBoxes.size() > 5); // The tab is drawn with the scaled panel.
     assert(fullTab.Right() > fullPanel.x + fullPanel.w / 2);
@@ -632,9 +673,13 @@ int main(int argc, char** argv) {
     nativeManager.IsWaitingForSelection=1;
     Render();
     const int selfHandlers=nativeHandlers;
+    const auto prayerRow=frame->panel.Row(1);
+    cursor={prayerRow.x+1,prayerRow.y+1};
+    const G2Interactions::Point beforePrayer{cursor.x,cursor.y};
     View().Select(0);
-    ClickAt(frame->panel.Row(1));
+    ClickAt(prayerRow);
     assert(View().ChoiceSelected==1 && nativeHandlers==selfHandlers+1);
+    assert(PointerActive() && input.enabled && ui->mouse.Position()==beforePrayer);
     AcceptInfo(&nativeManager,&options[1]);
     nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;
     nativeManager.Info=&options[1];
@@ -651,6 +696,7 @@ int main(int argc, char** argv) {
     assert(CollectSubchoices(&nativeManager,&options[1])==1);
     Tick(); Render();
     assert(frame->interactive && frame->choices.at(1)=="Back" && nativeTextures==selfTextures);
+    assert(ui->mouse.Position()==beforePrayer && cursorWarps==0);
     assert(DispatchInput(KEY_RETURN)==1 && View().ChoiceSelected==1 && nativeHandlers==selfHandlers+2);
     oCInfoChoice selfBack;
     AcceptSubchoiceHook.ptr=[](Manager* m,oCInfoChoice*) {
@@ -715,8 +761,13 @@ int main(int argc, char** argv) {
     const int npcTextures = nativeTextures;
     const int npcHandlers = nativeHandlers;
     const auto firstNpcRow=frame->panel.Row(0);
+    assert(PointerActive() && !input.enabled);
+    cursor={firstNpcRow.x+1,firstNpcRow.y+1};
+    const G2Interactions::Point beforeChoice{cursor.x,cursor.y};
+    const int beforeSwitch=deviceChanges;
     ClickAt(firstNpcRow);
-    assert(PointerActive() && !ui->mouse.Selecting());
+    assert(PointerActive() && input.enabled && deviceChanges==beforeSwitch+1);
+    assert(ui->mouse.Position()==beforeChoice && cursorWarps==0);
     AcceptInfo(&nativeManager,&options[0]);
     nativeManager.IsWaitingForScript=1;
     View().HasClosed=1;
@@ -734,20 +785,28 @@ int main(int argc, char** argv) {
     nativeManager.DlgChoice=nullptr;
     drawNativeList=false;
     Tick(); Render();
-    assert(!frame && PointerActive() && !ui->mouse.Selecting() && !drawnBoxes.empty());
+    assert(!frame && PointerActive() && input.enabled && !drawnBoxes.empty());
     const auto beforeMotion=drawnBoxes.back();
     cursor={firstNpcRow.x+20,firstNpcRow.y+11};
     Render();
     assert(ui->mouse.Position()->x==cursor.x && drawnBoxes.back()!=beforeMotion);
+    assert(drawnBoxes.back()[0]==cursor.x && drawnBoxes.back()[1]==cursor.y);
+    assert(nativeCursorCount==0);
+    useSystemCursor=true;
+    Render();
+    assert(drawnBoxes.empty() && PointerActive() && nativeCursorCount==0);
+    useSystemCursor=false;
     const int nativeBeforeBusyClick=nativeLeft;
     ClickAt(firstNpcRow);
     assert(nativeHandlers==npcHandlers+1 && nativeLeft==nativeBeforeBusyClick);
     const int skipEsc=nativeEsc, skipRight=nativeRight;
     assert(DispatchInput(KEY_ESCAPE)==1 && nativeEsc==skipEsc+1);
     assert(DispatchInput(MOUSE_BUTTONRIGHT)==1 && nativeRight==skipRight+1);
-    assert(PointerActive() && !ui->mouse.Selecting());
+    assert(PointerActive() && input.enabled);
     nativeManager.DlgChoice=outgoing;
     drawNativeList=true;
+    const auto beforeNested=ui->mouse.Position();
+    InventoryMouse::MouseEvents::active->Inject({firstNpcRow.x+1,firstNpcRow.y+1});
     CollectSubchoicesHook.ptr=[](Manager* m,oCInfo*) {
         m->DlgChoice=&views[1];
         View().ListTextLines.clear();
@@ -777,6 +836,11 @@ int main(int argc, char** argv) {
     nativeManager.IsWaitingForSelection=1;
     Tick(); Render();
     assert(frame->interactive && nativeTextures==npcTextures);
+    assert(ui->mouse.Position()==beforeNested && cursorWarps==0 && !input.enabled);
+    PollChoice();
+    assert(nativeHandlers==npcHandlers+1);
+    InventoryMouse::MouseEvents::active->Release();
+    PollChoice();
 
     const auto back = frame->panel.Row(1);
     cursor={back.x+1,back.y+1};
@@ -808,7 +872,7 @@ int main(int argc, char** argv) {
     assert(DispatchInput(KEY_RETURN)==1 && View().ChoiceSelected==1);
     BeginTrade(&nativeManager,nullptr);
     Tick(); Render();
-    assert(!PointerActive() && nativeTextures==npcTextures+1);
+    assert(!PointerActive() && nativeTextures==npcTextures+1 && input.enabled && nativeCursorCount==-1);
     nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
     View().IsDone=0;
     CollectOptions(&nativeManager,nullptr);
@@ -823,7 +887,7 @@ int main(int argc, char** argv) {
     assert(PointerActive());
     focus=false;
     PollChoice(); Render();
-    assert(!frame && !PointerActive() && nativeTextures==npcTextures+2);
+    assert(!frame && !PointerActive() && nativeTextures==npcTextures+2 && input.enabled && nativeCursorCount==-1);
     focus=true;
     Render();
     assert(!frame && handoff.State()==ChoiceHandoff::Phase::NativeOnly);
@@ -868,7 +932,7 @@ int main(int argc, char** argv) {
     // Quit while the overlay is live, with no opportunity for a final plugin frame.
     const int beforeQuit=viewCreations;
     const auto quitRow=frame->panel.Row(0);
-    ui->mouse.Inject({quitRow.x + 1, quitRow.y + 1}); // A held press is still owned.
+    InventoryMouse::MouseEvents::active->Inject({quitRow.x + 1, quitRow.y + 1}); // A held press is still owned.
     ManagerDone(&gameManager,nullptr);
     assert(!engineAlive && !ui && viewCreations==beforeQuit);
     // Even callbacks unexpectedly made by the native teardown cannot rearm the UI.
@@ -881,5 +945,6 @@ int main(int argc, char** argv) {
     GameDone(ogame,nullptr);
     ManagerDone(&gameManager,nullptr);
     assert(finalShutdown && !ui && !liveViews && !liveMouseOwners && viewCreations==beforeQuit);
+    assert(input.enabled && nativeCursorCount==-1 && cursorWarps==0);
 
 }

@@ -7,12 +7,10 @@ class ChoiceMouse {
     HWND window = nullptr, subclass = nullptr;
     RECT client{};
     zCInput* owner = nullptr;
-    bool active = false, listening = false, restoreDevice = false, center = true;
+    bool active = false, listening = false, restoreDevice = false;
     bool held = false;
     static inline ChoiceMouse* current = nullptr;
     bool ownPress = false, releaseSeen = false, polledPress = false;
-
-    static void Reacquire() { reinterpret_cast<int(__cdecl*)()>(0x004D3D30)(); }
 
     static bool Filter(UINT message) {
         auto* self = current;
@@ -59,8 +57,8 @@ class ChoiceMouse {
     void RestoreDevice() {
         if (std::exchange(restoreDevice, false) && owner && owner == zinput
             && !owner->GetDeviceEnabled(zINPUT_MOUSE)) {
+            // The engine acquires an enabled device in its normal input poll.
             owner->SetDeviceEnabled(zINPUT_MOUSE, TRUE);
-            if (InventoryMouse::HasFocus(window)) Reacquire();
         }
     }
 
@@ -93,7 +91,7 @@ public:
                 return false;
             }
             owner = zinput;
-            cursor.Enter(window, client, std::exchange(center, false));
+            cursor.Enter(window, client);
             held = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
             active = true;
         }
@@ -101,7 +99,6 @@ public:
         if (takingChoices && owner->GetDeviceEnabled(zINPUT_MOUSE)) {
             restoreDevice = true;
             owner->SetDeviceEnabled(zINPUT_MOUSE, FALSE);
-            Reacquire();
         } else if (!takingChoices) {
             RestoreDevice();
         }
@@ -113,14 +110,13 @@ public:
         held = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
     }
 
-    void Leave(bool nextInteraction = false) {
+    void Leave() {
         if (std::exchange(active, false)) {
             cursor.Leave();
             RestoreDevice();
             owner = nullptr;
             DiscardChoices();
         }
-        if (nextInteraction) center = true;
         if (!ownPress) StopWatching();
     }
 

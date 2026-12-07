@@ -260,7 +260,7 @@ public:
     InventoryPointer& operator=(const InventoryPointer&) = delete;
     ~InventoryPointer() { Leave(); }
 
-    void Enter(HWND window, const RECT& client, bool center) {
+    void Enter(HWND window, const RECT& client) {
         RECT previous{};
         if (GetClipCursor(&previous) && !SameRect(client, previous) && ClipCursor(&client)) {
             originalClip = previous;
@@ -275,8 +275,6 @@ public:
             ++showCalls;
         } while (ShowCursor(TRUE) < 0);
         if (cursor) SetCursor(cursor);
-        if (center) SetCursorPos(client.left + (client.right - client.left) / 2,
-                                client.top + (client.bottom - client.top) / 2);
     }
 
     void Leave() {
