@@ -8,9 +8,11 @@ class ChoiceMouse {
     RECT client{};
     zCInput* owner = nullptr;
     bool active = false, listening = false, restoreDevice = false;
-    bool held = false;
+    bool held = false, rightHeld = false;
     static inline ChoiceMouse* current = nullptr;
     bool ownPress = false, releaseSeen = false, polledPress = false;
+
+    static void SetAcquireMouse() { reinterpret_cast<int(__cdecl*)()>(0x004D3D30)(); }
 
     static bool Filter(UINT message) {
         auto* self = current;
@@ -27,6 +29,7 @@ class ChoiceMouse {
             if (!self->active && !self->ownPress) return false;
             if (self->ownPress) self->releaseSeen = true;
             return true;
+        case WM_RBUTTONDOWN:
         case WM_MOUSEWHEEL:
             return self->active;
         default:
@@ -71,7 +74,7 @@ class ChoiceMouse {
 public:
     ~ChoiceMouse() { StopWatching(); }
 
-    bool Prepare(bool takingChoices) {
+    bool Prepare() {
         const HWND root = InventoryMouse::WindowRoot(hWndApp);
         if (!zinput || !InventoryMouse::HasFocus(root)) return false;
         if (!InventoryMouse::ClientBounds(root, client)) return false;
@@ -91,22 +94,24 @@ public:
                 return false;
             }
             owner = zinput;
+            // The stock device is exclusive. Release it once so the Win32
+            // pointer stays free through choices, speech and nested lists.
+            restoreDevice = owner->GetDeviceEnabled(zINPUT_MOUSE) != 0;
+            if (restoreDevice) {
+                owner->SetDeviceEnabled(zINPUT_MOUSE, FALSE);
+                SetAcquireMouse();
+            }
             cursor.Enter(window, client);
+            events.Discard();
             held = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            rightHeld = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
             active = true;
         }
-        if (zinput != owner) return false;
-        if (takingChoices && owner->GetDeviceEnabled(zINPUT_MOUSE)) {
-            restoreDevice = true;
-            owner->SetDeviceEnabled(zINPUT_MOUSE, FALSE);
-        } else if (!takingChoices) {
-            RestoreDevice();
-        }
-        return true;
+        return zinput == owner;
     }
 
     void DiscardChoices() {
-        events.Discard();
+        events.DiscardChoices();
         held = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
     }
 
@@ -115,7 +120,7 @@ public:
             cursor.Leave();
             RestoreDevice();
             owner = nullptr;
-            DiscardChoices();
+            events.Discard();
         }
         if (!ownPress) StopWatching();
     }
@@ -147,6 +152,7 @@ public:
     struct Actions {
         std::optional<Point> click, wheelAt;
         int wheel = 0;
+        bool rightClick = false;
     };
 
     Actions Take() {
@@ -154,8 +160,13 @@ public:
         const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         const bool edge = down && !held;
         held = down;
-        if (listening) return {ScreenPoint(input.leftClick), ScreenPoint(input.wheelPosition), input.wheel};
+        const bool rightDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+        const bool wasRightHeld = std::exchange(rightHeld, rightDown);
+        const bool rightEdge = rightDown && !wasRightHeld;
+        if (listening)
+            return {ScreenPoint(input.leftClick), ScreenPoint(input.wheelPosition), input.wheel,
+                    ScreenPoint(input.rightClick).has_value()};
         if (edge && !ownPress) ownPress = polledPress = true;
-        return {edge ? Position() : std::nullopt, std::nullopt, 0};
+        return {edge ? Position() : std::nullopt, std::nullopt, 0, rightEdge && Position().has_value()};
     }
 };

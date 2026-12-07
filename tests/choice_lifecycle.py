@@ -8,6 +8,10 @@ with TemporaryDirectory() as output:
     directory = Path(output)
     adapter = (root / "src/Plugin.ipp").read_text()
     adapter = adapter.replace('#include "mouse_win32.hpp"', '#include "mock_mouse_win32.hpp"')
+    adapter = adapter.replace('#include "choice_mouse.hpp"', '#include "mock_choice_mouse.hpp"')
+    mouse = (root / "src/choice_mouse.hpp").read_text()
+    mouse = mouse.replace("reinterpret_cast<int(__cdecl*)()>(0x004D3D30)();", "mock::ReleaseDirectInput();")
+    (directory / "mock_choice_mouse.hpp").write_text(mouse)
     adapter = adapter.replace('#include "choice_trace.hpp"', 'void TraceChoice(const char*, const Manager*, int = -1) {}')
     win32 = (root / "src/mouse_win32.hpp").read_text()
     win32 = win32.replace('#include <Windows.h>', '').replace('#include <commctrl.h>', '')
@@ -20,21 +24,23 @@ with TemporaryDirectory() as output:
 class MouseEvents {
     bool (*filter)(UINT) = nullptr;
     bool activation = false;
-    std::optional<POINT> queued;
+    std::optional<POINT> queued, right;
 public:
     static inline MouseEvents* active = nullptr;
-    struct State { std::optional<POINT> leftClick, wheelPosition; int wheel = 0; };
+    struct State { std::optional<POINT> leftClick, wheelPosition, rightClick; int wheel = 0; };
     MouseEvents(){assert(mock::engineAlive);++mock::liveMouseOwners;}
     ~MouseEvents(){assert(mock::engineAlive && active!=this);--mock::liveMouseOwners;}
     void Filter(bool (*callback)(UINT)){filter=callback;}
     bool Restart(HWND){active=this;return true;}
     void Stop(){if(active==this)active=nullptr;Discard();}
-    void Discard(){queued.reset();}
+    void Discard(){queued.reset();right.reset();}
+    void DiscardChoices(){queued.reset();}
     bool TakeFocusLoss(){return std::exchange(activation,false);}
     void SignalActivation(){activation=true;}
     void Inject(POINT point){queued=point;assert(filter(WM_LBUTTONDOWN));}
+    void InjectRight(POINT point){right=point;assert(filter(WM_RBUTTONDOWN));}
     void Release(){assert(filter(WM_LBUTTONUP));}
-    State Take(){return {std::exchange(queued,std::nullopt),{},0};}
+    State Take(){return {std::exchange(queued,std::nullopt),{},std::exchange(right,std::nullopt),0};}
 };
 
 '''

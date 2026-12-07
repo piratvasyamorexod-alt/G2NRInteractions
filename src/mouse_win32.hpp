@@ -209,6 +209,15 @@ public:
         ClearPending();
     }
 
+    void DiscardChoices() {
+        // List invalidation must not lose a pending native skip.
+        const auto rightClick = pending.rightClick;
+        const auto rightEvent = lastLowLevel[2];
+        ClearPending();
+        pending.rightClick = rightClick;
+        lastLowLevel[2] = rightEvent;
+    }
+
     bool TakeFocusLoss() {
         return std::exchange(lostFocus, false);
     }

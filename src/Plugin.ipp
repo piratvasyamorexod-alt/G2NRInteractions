@@ -264,9 +264,9 @@ bool CanKeepPointer() {
         && pointerSession->hero == player && pointerSession->npc == manager->Npc;
 }
 
-bool SyncPointer(bool takingChoices) {
+bool SyncPointer() {
     if (CanKeepPointer()) {
-        if (auto* resources = EnsureUi(); resources && resources->mouse.Prepare(takingChoices)) return true;
+        if (auto* resources = EnsureUi(); resources && resources->mouse.Prepare()) return true;
     }
     ReleasePointer();
     return false;
@@ -274,9 +274,8 @@ bool SyncPointer(bool takingChoices) {
 
 void SuspendChoiceInput() {
     InvalidateChoice();
-    // Native right-click/escape can skip speech. Keep the system pointer and restore the
-    // native mouse device during speech, while the callback filter still owns left clicks.
-    SyncPointer(false);
+    // Only the choice generation changes. The Win32 pointer retains its lease.
+    SyncPointer();
 }
 
 bool HasRows(const zCViewDialogChoice& view) {
@@ -676,7 +675,7 @@ void __fastcall TrackManager(Manager* self, void* edx) {
         if (ChoiceContext(choice) && SameView(*frame, choice)) InvalidateChoice();
         else DropFrame();
     }
-    SyncPointer(CurrentFrame(choice));
+    SyncPointer();
     if (handoff.OwnsUI()) return;
     if (!HasFocus() && handoff.State() != ChoiceHandoff::Phase::NativeOnly) UseNativeUI("focus-loss");
     if (!ogame || ogame->GetGameWorld() != nativeWorld || player != nativePlayer
@@ -870,7 +869,7 @@ void DrawChoicePass(zCViewDraw* self, DrawNative native) {
         pointerSession = PointerSession{manager, ogame->GetGameWorld(), player, manager->Npc};
     }
     const bool interactive = paint && fresh && scale >= 1.0f && handoff.OwnsUI() && ReadyToChoose(*choice);
-    if (interactive && !SyncPointer(true)) {
+    if (interactive && !SyncPointer()) {
         UseNativeUI("mouse-unavailable");
         native();
         return;
@@ -918,7 +917,7 @@ void __fastcall GameRender(oCGame* game, void* edx) {
         rendering = false;
         if (!drewChoice) InvalidateChoice();
         if (finalShutdown) return;
-        if (SyncPointer(CurrentFrame(manager ? manager->DlgChoice : nullptr))) {
+        if (SyncPointer()) {
             if (const auto point = ui->mouse.Position()) {
                 auto* viewResources = EnsureVisuals();
                 if (!viewResources) return;
@@ -946,11 +945,12 @@ int __cdecl DispatchInput(int key) {
         lastPointer = ui ? ui->mouse.Position() : std::nullopt;
         keyboardHighlight = true;
     }
+    if (code == MOUSE_BUTTONRIGHT && CanKeepPointer() && ui && ui->mouse.IsActive()) return TRUE;
     if (code == MOUSE_BUTTONLEFT || code == MOUSE_WHEELUP || code == MOUSE_WHEELDOWN) {
         if ((CanKeepPointer() && ui && ui->mouse.BlocksNative()) || CurrentFrame(choice)) return TRUE;
         // A button already swallowed by the window hook still owns its matching release.
         if (ui && ui->mouse.BlocksNative()) {
-            SyncPointer(false);
+            SyncPointer();
             if (ui && ui->mouse.BlocksNative()) return TRUE;
         }
         if (goldRun && key == MOUSE_BUTTONLEFT) UseNativeUI("native-manual-click");
@@ -1002,7 +1002,6 @@ void __cdecl PollChoice() {
         return;
     }
     const auto sync = [] {
-        auto* choice = manager ? manager->DlgChoice : nullptr;
         const bool signaled = ui && ui->mouse.TakeFocusLoss();
         if (!HasFocus() && (frame || pointerSession || handoff.State() == ChoiceHandoff::Phase::Pending
                            || handoff.State() == ChoiceHandoff::Phase::Confirmed)) {
@@ -1010,7 +1009,7 @@ void __cdecl PollChoice() {
         } else if (signaled && (frame || pointerSession || !handoff.OwnsUI())) {
             TraceChoice("activation-not-foreground-loss", manager);
         }
-        SyncPointer(CurrentFrame(choice));
+        SyncPointer();
     };
     sync();
     PollHook();
@@ -1021,7 +1020,11 @@ void __cdecl PollChoice() {
     if (!ui || !ui->mouse.IsActive()) return;
     const auto actions = ui->mouse.Take();
     auto* choice = manager ? manager->DlgChoice : nullptr;
-    if (!CurrentFrame(choice)) return;
+    if (!CurrentFrame(choice)) {
+        // Forward one genuine Win32 right press to the original cancel/skip route.
+        if (actions.rightClick && CanKeepPointer()) InputHook(MOUSE_BUTTONRIGHT);
+        return;
+    }
     // Resolve the click against the last painted frame, before applying wheel movement.
     if (actions.click) {
         ClickChoice(*choice, *actions.click);
