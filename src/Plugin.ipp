@@ -242,6 +242,14 @@ bool ActiveChoiceSession() {
     return manager && StandardChoiceMode() && !manager->IsDone && manager->Player == player && manager->Npc;
 }
 
+bool ActiveNpcSpeechSession() {
+    // Forced greetings are collected in IMPORTANT before any options exist.
+    // It is a speech mode only; do not make the choice overlay interactive here.
+    return manager && !manager->IsDone && manager->Player == player && manager->Npc
+        && manager->Npc != player
+        && (StandardChoiceMode() || manager->Mode == Manager::INFO_MGR_MODE_IMPORTANT);
+}
+
 UiResources* EnsureUi() {
     if (finalShutdown || loadDepth || !ogame || !screen || !zrenderer) return nullptr;
     if (!ui) ui = new UiResources;
@@ -943,7 +951,7 @@ auto SpeechFrameHook = Union::CreateHook(SIGNATURE_OF(&zCView::Blit),
 void __fastcall PaintSpeechFrame(zCView* self, void* edx) {
     if (!finalShutdown && !loadDepth && ogame && screen && zrenderer && player
         && self == ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]
-        && self->owner && self->backTex && ActiveChoiceSession() && manager->Npc != player) {
+        && self->owner && self->backTex && ActiveNpcSpeechSession()) {
         if (auto* view = EnsureVisuals(); view && view->speech.backTex) {
             auto* background = std::exchange(self->backTex, view->speech.backTex);
             SpeechFrameHook(self, edx);

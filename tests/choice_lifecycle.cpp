@@ -783,6 +783,17 @@ int main(int argc, char** argv) {
         node.line = &line;
         conversation.textLines.next = &node;
         ogame->array_view[oCGame::GAME_VIEW_CONVERSATION] = &conversation;
+        // A forced greeting starts in IMPORTANT before a choice list exists.
+        nativeManager.Mode = Manager::INFO_MGR_MODE_IMPORTANT;
+        conversation.speechEffect = 12;
+        PaintSpeechFrame(&conversation,nullptr);
+        assert(speechSkinLoaded && nativeSpeechTexture == speechSkinLoaded && nativeSpeechEffect == 12);
+        assert(conversation.backTex == &conversation);
+        nativeManager.Player = &npc;
+        PaintSpeechFrame(&conversation,nullptr);
+        assert(nativeSpeechTexture == &conversation);
+        nativeManager.Player = &hero;
+        nativeManager.Mode = Manager::INFO_MGR_MODE_INFO;
         const int beforeSpeech = nativeSpeechDraws;
         Render();
         assert(!frame && PointerActive() && !input.enabled);
