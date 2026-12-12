@@ -109,6 +109,8 @@ bool rendering = false;
 bool drewChoice = false;
 ChoiceHandoff handoff;
 unsigned long choiceGeneration = 0;
+std::optional<unsigned long> tracedNativeShape;
+std::optional<unsigned long> recoverNpcAfterGeneration;
 const zCViewDialogChoice* submittedView = nullptr;
 unsigned long submittedGeneration = 0;
 const oCWorld* nativeWorld = nullptr;
@@ -137,6 +139,7 @@ std::optional<GoldRun> goldRun;
 
 void ResetHandoff() {
     handoff.Reset();
+    recoverNpcAfterGeneration.reset();
     submittedView = nullptr;
     nativeWorld = nullptr;
     nativeNpc = nativePlayer = nullptr;
@@ -174,6 +177,10 @@ void ReleaseView() {
 }
 
 void UseNativeUI(const char* reason) {
+    const bool realNpc = !goldRun && manager && player && manager->Player == player
+        && manager->Npc && manager->Npc != player && !player->GetInteractMob();
+    if (handoff.State() != ChoiceHandoff::Phase::NativeOnly)
+        recoverNpcAfterGeneration = realNpc ? std::optional<unsigned long>{choiceGeneration} : std::nullopt;
     goldRun.reset();
     if (handoff.OwnsUI()) RememberNativeContext();
     handoff.Cancel();
@@ -246,9 +253,12 @@ Visuals* EnsureVisuals() {
     return resources->visuals.get();
 }
 
+bool DialogEnvironmentAvailable() {
+    return !finalShutdown && !loadDepth && ogame && player && screen && zrenderer
+        && HasFocus() && !ogame->IsOnPause() && !OtherUiOwnsInput();
+}
 bool DialogInputAvailable() {
-    return !finalShutdown && handoff.State() != ChoiceHandoff::Phase::NativeOnly && !loadDepth && ogame && player
-        && screen && zrenderer && HasFocus() && !ogame->IsOnPause() && !OtherUiOwnsInput();
+    return handoff.State() != ChoiceHandoff::Phase::NativeOnly && DialogEnvironmentAvailable();
 }
 
 bool ChoiceContext(const zCViewDialogChoice* choice) {
@@ -265,6 +275,15 @@ bool CanKeepPointer() {
 }
 
 bool SyncPointer() {
+    // An important NPC greeting may start before any choice view has been painted.
+    // Scope early ownership to the ordinary conversation layer, not ambient or cutscene text.
+    if (!pointerSession && DialogInputAvailable() && ActiveChoiceSession()
+        && !manager->IsWaitingForEnd && manager->Npc != player
+        && (!manager->DlgChoice || manager->DlgChoice != manager->DlgStatus)) {
+        auto* speech = ogame->array_view[oCGame::GAME_VIEW_CONVERSATION];
+        if (speech && speech->owner && speech->textLines.GetNextInList())
+            pointerSession = PointerSession{manager, ogame->GetGameWorld(), player, manager->Npc};
+    }
     if (CanKeepPointer()) {
         if (auto* resources = EnsureUi(); resources && resources->mouse.Prepare()) return true;
     }
@@ -685,6 +704,16 @@ void __fastcall TrackManager(Manager* self, void* edx) {
         ResetHandoff();
         return;
     }
+    if (handoff.State() == ChoiceHandoff::Phase::NativeOnly && recoverNpcAfterGeneration
+        && *recoverNpcAfterGeneration != choiceGeneration && DialogEnvironmentAvailable()
+        && ActiveChoiceSession() && self->Npc == nativeNpc && self->Npc != player
+        && !player->GetInteractMob() && choice && choice != self->DlgStatus
+        && choice->ViewParent && HasRows(*choice) && ReadyToChoose(*choice)) {
+        // A new native list is authoritative. Never replay the old click or rescue an auto-mining run.
+        ResetHandoff();
+        TraceChoice("npc-choice-recovered", self);
+        return;
+    }
     if (!goldRun && handoff.State() == ChoiceHandoff::Phase::Confirmed) {
         // An accepted manual choice can run a long script, trade or build a nested list.
         if (self->IsWaitingForEnd || self->IsDone || self->Mode == Manager::INFO_MGR_MODE_TRADE
@@ -855,6 +884,10 @@ void DrawChoicePass(zCViewDraw* self, DrawNative native) {
     const bool tail = previous && (closing || manager->IsDone || (!goldRun && frame && frame->hidden));
     if (!paint && !knownEmpty && !tail) {
         if (fresh || choice->Choices > 0) {
+            if (tracedNativeShape != choiceGeneration) {
+                tracedNativeShape = choiceGeneration;
+                TraceChoice("native-choice-shape", manager, choice->Choices);
+            }
             InvalidateChoice();
             pointerSession.reset();
             ReleasePointer();
@@ -898,6 +931,40 @@ void __fastcall BlitChoice(zCViewPrint*, void*);
 auto BlitHook = Union::CreateHook(SIGNATURE_OF(&zCViewPrint::Blit), &BlitChoice, Union::HookType::Hook_Detours);
 void __fastcall BlitChoice(zCViewPrint* self, void* edx) {
     DrawChoicePass(self, [&] { BlitHook(self, edx); });
+}
+
+// Only replace the ordinary conversation background. The native view continues
+// to draw and time its text, while ambient/cutscene views are left untouched.
+void __fastcall PaintSpeechFrame(zCView*, void*);
+auto SpeechFrameHook = Union::CreateHook(SIGNATURE_OF(&zCView::Blit),
+    &PaintSpeechFrame, Union::HookType::Hook_Detours);
+void __fastcall PaintSpeechFrame(zCView* self, void* edx) {
+    if (!finalShutdown && !loadDepth && ogame && screen && zrenderer && player
+        && self == ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]
+        && self->owner && self->backTex && self->textLines.GetNextInList()
+        && ActiveChoiceSession() && manager->Npc != player) {
+        const Box box{self->pposx, self->pposy, self->psizex, self->psizey};
+        if (box.w > 2 && box.h > 2) {
+            if (auto* view = EnsureVisuals(); view && view->color.backTex) {
+                const auto zoom = view->zoom;
+                const auto alpha = zrenderer->GetAlphaBlendSource();
+                view->zoom = {box, 1.0f};
+                zrenderer->SetAlphaBlendSource(zRND_ALPHA_SOURCE_MATERIAL);
+                view->Fill(box, Background);
+                view->Fill({box.x, box.y, box.w, 1}, Border);
+                view->Fill({box.x, box.Bottom() - 1, box.w, 1}, Border);
+                view->Fill({box.x, box.y + 1, 1, box.h - 2}, Border);
+                view->Fill({box.Right() - 1, box.y + 1, 1, box.h - 2}, Border);
+                zrenderer->SetAlphaBlendSource(alpha);
+                view->zoom = zoom;
+                auto* background = std::exchange(self->backTex, nullptr);
+                SpeechFrameHook(self, edx);
+                self->backTex = background;
+                return;
+            }
+        }
+    }
+    SpeechFrameHook(self, edx);
 }
 
 void __fastcall GameRender(oCGame*, void*);

@@ -107,14 +107,16 @@ bool engineAlive=true;
 int viewCreations=0, liveViews=0, liveMouseOwners=0;
 std::vector<std::array<int,4>> drawnBoxes;
 std::vector<std::string> drawnLabels;
+int nativeSpeechDraws = 0;
 struct zCView{
     zCView* owner{};
     void* backTex{};
     int pposx{},pposy{},psizex{1920},psizey{1080};
     struct List {
-        List* GetNextInList(){return nullptr;}
-        struct Line {int posy;};
-        Line* GetData(){return nullptr;}
+        List* next{};
+        List* GetNextInList(){return next;}
+        struct Line {int posy;} *line{};
+        Line* GetData(){return line;}
     } textLines;
     bool pluginView=false;
     zCView()=default;
@@ -363,7 +365,16 @@ int main(int argc, char** argv) {
         return 0;
     };
     PollHook.ptr=[](){};
-    RenderHook.ptr=[](oCGame*,void*){if (drawNativeList) DrawChoice(&View(),nullptr);};
+    SpeechFrameHook.ptr=[](zCView* view,void*) {
+        if (view == ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]) {
+            assert(!view->backTex);
+            ++nativeSpeechDraws;
+        }
+    };
+    RenderHook.ptr=[](oCGame*,void*){
+        if (auto* speech = ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]) PaintSpeechFrame(speech,nullptr);
+        if (drawNativeList) DrawChoice(&View(),nullptr);
+    };
     ReadOptionHook.ptr=[](oCInfoManager*,void*,oCNpc*,oCNpc*,int i){return &options[i];};
     AddOptionHook.ptr=[](zCViewDialogChoice* view,zSTRING& text,int i){
         lines[i].Text=text;
@@ -754,6 +765,28 @@ int main(int argc, char** argv) {
         options[0].pd.description=zSTRING("Train health");
         options[1].pd.description=zSTRING("Show goods");
         options[2].pd.description=zSTRING("Leave");
+        // A forced greeting can speak before the first choice frame even exists.
+        auto* choices = nativeManager.DlgChoice;
+        nativeManager.DlgChoice = nullptr;
+        drawNativeList = false;
+        nativeManager.IsWaitingForScript = 1;
+        zCView conversation;
+        conversation.owner = screen;
+        conversation.backTex = &conversation;
+        zCView::List::Line line{8};
+        zCView::List node;
+        node.line = &line;
+        conversation.textLines.next = &node;
+        ogame->array_view[oCGame::GAME_VIEW_CONVERSATION] = &conversation;
+        const int beforeSpeech = nativeSpeechDraws;
+        Render();
+        assert(!frame && PointerActive() && !input.enabled);
+        assert(nativeSpeechDraws == beforeSpeech + 1 && conversation.backTex == &conversation);
+        assert(drawnBoxes.size() >= 5);
+        ogame->array_view[oCGame::GAME_VIEW_CONVERSATION] = nullptr;
+        nativeManager.IsWaitingForScript = 0;
+        nativeManager.DlgChoice = choices;
+        drawNativeList = true;
         CollectOptions(&nativeManager,nullptr);
         Render();
         assert(frame && frame->interactive && frame->panel.miningTab.w==0);
@@ -898,6 +931,14 @@ int main(int argc, char** argv) {
     focus=true;
     Render();
     assert(!frame && handoff.State()==ChoiceHandoff::Phase::NativeOnly);
+    // A verified, freshly collected list may recover in the same NPC conversation.
+    // The failed choice must never be resubmitted by the plugin.
+    const int handlersBeforeRestore = nativeHandlers;
+    View().IsDone=0;
+    CollectOptions(&nativeManager,nullptr);
+    Tick(); Render();
+    assert(frame && frame->interactive && handoff.OwnsUI() && PointerActive());
+    assert(nativeHandlers == handlersBeforeRestore);
     startNpc();
     assert(frame->interactive && handoff.OwnsUI());
     { const LoadScope load; assert(!PointerActive() && !pointerSession); }
