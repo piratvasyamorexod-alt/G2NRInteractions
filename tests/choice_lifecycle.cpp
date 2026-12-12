@@ -36,7 +36,8 @@ using UINT_PTR=std::uintptr_t;
 using DWORD_PTR=std::uintptr_t;
 using Subclass=LRESULT(*)(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
 constexpr UINT WM_NCDESTROY=1, WM_SETCURSOR=2, WM_MOUSEMOVE=3, WM_LBUTTONDOWN=4,
-    WM_LBUTTONDBLCLK=5, WM_LBUTTONUP=6, WM_MOUSEWHEEL=7, WM_RBUTTONDOWN=8, HTCLIENT=1;
+    WM_LBUTTONDBLCLK=5, WM_LBUTTONUP=6, WM_MOUSEWHEEL=7, WM_RBUTTONDOWN=8,
+    WM_RBUTTONUP=9, WM_RBUTTONDBLCLK=10, HTCLIENT=1;
 constexpr int GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS=1, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT=2;
 constexpr int zINPUT_MOUSE=2;
 using zBOOL=int;
@@ -74,6 +75,7 @@ bool SetWindowSubclass(HWND,Subclass,UINT_PTR,DWORD_PTR){return true;}
 bool RemoveWindowSubclass(HWND,Subclass,UINT_PTR){return true;}
 LRESULT DefSubclassProc(HWND,UINT,WPARAM,LPARAM){return 0;}
 unsigned LOWORD(LPARAM value){return static_cast<unsigned>(value)&0xffff;}
+unsigned HIWORD(LPARAM value){return static_cast<unsigned>(value >> 16)&0xffff;}
 HWND hWndApp=reinterpret_cast<HWND>(1);
 HWND GetForegroundWindow(){return focus?hWndApp:nullptr;}
 HWND GetAncestor(HWND wnd,int){return wnd;}
@@ -109,6 +111,7 @@ std::vector<std::array<int,4>> drawnBoxes;
 std::vector<std::string> drawnLabels;
 int nativeSpeechDraws = 0;
 void* nativeSpeechTexture = nullptr;
+void* lastNativeViewTexture = nullptr;
 void* speechSkinLoaded = nullptr;
 int nativeSpeechEffect = 0;
 struct zCView{
@@ -182,7 +185,9 @@ struct oCMobInter {
 } vein, otherVein;
 struct oCNpc{
     oCMobInter* mob{};
+    oCNpc* talkingWith{};
     auto* GetInteractMob(){return mob;}
+    auto* GetTalkingWith(){return talkingWith;}
     struct {bool open=false; bool IsOpen(){return open;}} inventory2;
 } hero,npc;
 oCNpc* player=&hero;
@@ -213,7 +218,19 @@ struct oCInformationManager {
     void OnInfo(oCInfo*){}
     void OnChoice(oCInfoChoice*){}
 } nativeManager;
-struct CGameManager { void Done(){} } gameManager;
+struct CGameManager {
+    int speechSkips=0;
+    int linesRemaining=0;
+    int HandleEvent(int key) {
+        assert(key==MOUSE_BUTTONRIGHT && hero.GetTalkingWith()==&npc);
+        if (linesRemaining<=0) return 0;
+        --linesRemaining;
+        ++speechSkips;
+        return 1;
+    }
+    void Done(){}
+} gameManager;
+CGameManager* gameMan=&gameManager;
 struct oCGame{
     enum{GAME_VIEW_CONVERSATION,GAME_VIEW_AMBIENT,GAME_VIEW_CINEMA};
     zCView* array_view[3]{};
@@ -363,13 +380,14 @@ int main(int argc, char** argv) {
     InputHook.ptr=[](int key){
         if (key==KEY_ESCAPE) { ++nativeEsc; if (nativeManager.DlgChoice) View().IsDone=0; return 1; }
         if (key==KEY_RETURN && ReadyToChoose(View())) return View().HandleEvent(key);
-        if (key==MOUSE_BUTTONRIGHT) { ++nativeRight; return 1; }
+        if ((key & 0x7fff)==MOUSE_BUTTONRIGHT) { ++nativeRight; return 1; }
         if (key==KEY_UP) { ++nativeArrows; View().Select((std::max)(0,View().ChoiceSelected-1)); }
         if (key==MOUSE_BUTTONLEFT) ++nativeLeft;
         return 0;
     };
     PollHook.ptr=[](){};
     SpeechFrameHook.ptr=[](zCView* view,void*) {
+        lastNativeViewTexture = view->backTex;
         if (view == ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]) {
             nativeSpeechTexture = view->backTex;
             nativeSpeechEffect = view->speechEffect;
@@ -789,17 +807,48 @@ int main(int argc, char** argv) {
         PaintSpeechFrame(&conversation,nullptr);
         assert(speechSkinLoaded && nativeSpeechTexture == speechSkinLoaded && nativeSpeechEffect == 12);
         assert(conversation.backTex == &conversation);
+        zCView ambient;
+        ambient.owner = screen;
+        ambient.backTex = &ambient;
+        ogame->array_view[oCGame::GAME_VIEW_AMBIENT] = &ambient;
+        PaintSpeechFrame(&ambient,nullptr);
+        assert(lastNativeViewTexture == &ambient && ambient.backTex == &ambient);
+        ogame->array_view[oCGame::GAME_VIEW_AMBIENT] = nullptr;
         nativeManager.Player = &npc;
         PaintSpeechFrame(&conversation,nullptr);
         assert(nativeSpeechTexture == &conversation);
         nativeManager.Player = &hero;
-        nativeManager.Mode = Manager::INFO_MGR_MODE_INFO;
         const int beforeSpeech = nativeSpeechDraws;
         Render();
         assert(!frame && PointerActive() && !input.enabled);
         assert(nativeSpeechDraws == beforeSpeech + 1 && conversation.backTex == &conversation);
         assert(speechSkinLoaded && nativeSpeechTexture == speechSkinLoaded);
         assert(nativeSpeechTexture != &conversation);
+        const G2Interactions::Point greetingCursor{cursor.x,cursor.y};
+        const int greetingDevices=deviceChanges;
+        const int beforeSkip=gameMan->speechSkips;
+        const int beforeNativeRight=nativeRight;
+        const int beforeNativeChoice=nativeHandlers;
+        const int beforeEscape=nativeEsc;
+        hero.talkingWith=&npc;
+        gameMan->linesRemaining=2;
+        auto* mouse=InventoryMouse::MouseEvents::active;
+        mouse->InjectRight(cursor);
+        assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && nativeRight==beforeNativeRight);
+        PollHook.ptr=[](){ assert(DispatchInput(MOUSE_BUTTONRIGHT | 0x8000)==TRUE); };
+        PollChoice();
+        assert(gameMan->speechSkips==beforeSkip+1 && gameMan->linesRemaining==1);
+        mouse->InjectRight(cursor);
+        PollChoice();
+        mouse->ReleaseRight();
+        PollChoice();
+        assert(gameMan->speechSkips==beforeSkip+1 && nativeRight==beforeNativeRight);
+        assert(nativeHandlers==beforeNativeChoice && nativeEsc==beforeEscape);
+        PollHook.ptr=[](){};
+        hero.talkingWith=nullptr;
+        nativeManager.Mode = Manager::INFO_MGR_MODE_INFO;
+        Tick(); Render();
+        assert(PointerActive() && deviceChanges==greetingDevices && ui->mouse.Position()==greetingCursor);
         const auto boxes = drawnBoxes.size();
         // Engine still owns each frame, even when the previous line has been
         // removed and its window is animating out before its successor opens.
@@ -867,14 +916,43 @@ int main(int argc, char** argv) {
     const int nativeBeforeBusyClick=nativeLeft;
     ClickAt(firstNpcRow);
     assert(nativeHandlers==npcHandlers+1 && nativeLeft==nativeBeforeBusyClick);
-    const int skipEsc=nativeEsc, skipRight=nativeRight;
+    const int skipEsc=nativeEsc, skipRight=nativeRight, skipSpeech=gameMan->speechSkips;
     assert(DispatchInput(KEY_ESCAPE)==1 && nativeEsc==skipEsc+1);
     assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && nativeRight==skipRight);
-    InventoryMouse::MouseEvents::active->InjectRight(cursor);
+    hero.talkingWith=&npc;
+    gameMan->linesRemaining=2;
+    auto* speechMouse=InventoryMouse::MouseEvents::active;
+    speechMouse->InjectRight(cursor);
     Tick(); Render();
     PollChoice();
     PollChoice();
-    assert(nativeRight==skipRight+1);
+    assert(gameMan->speechSkips==skipSpeech+1 && gameMan->linesRemaining==1 && nativeRight==skipRight);
+    speechMouse->ReleaseRight();
+
+    // A distinct double-click message after release is a fresh physical press.
+    speechMouse->InjectRight(cursor,WM_RBUTTONDBLCLK);
+    // This poll completes the native transition to answers. The pending speech
+    // press must already have reached the original handler for the outgoing line.
+    PollHook.ptr=[](){
+        auto& arriving=views[1];
+        arriving.ListTextLines.clear();
+        arriving.ListTextLines.push_back(&lines[0]);
+        arriving.Choices=1;
+        arriving.HasOpened=1;
+        arriving.HasClosed=0;
+        arriving.IsDone=0;
+        nativeManager.DlgChoice=&arriving;
+        nativeManager.IsWaitingForScript=0;
+        nativeManager.IsWaitingForSelection=1;
+        assert(ReadyToChoose(arriving));
+        assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE);
+    };
+    PollChoice();
+    PollHook.ptr=[](){};
+    speechMouse->ReleaseRight();
+    PollChoice();
+    assert(gameMan->speechSkips==skipSpeech+2 && gameMan->linesRemaining==0 && nativeRight==skipRight);
+    hero.talkingWith=nullptr;
     assert(PointerActive() && !input.enabled);
     nativeManager.DlgChoice=outgoing;
     drawNativeList=true;
@@ -909,6 +987,17 @@ int main(int argc, char** argv) {
     nativeManager.IsWaitingForSelection=1;
     Tick(); Render();
     assert(frame->interactive && nativeTextures==npcTextures);
+    const int beforeChoiceRight=gameMan->speechSkips;
+    const int beforeChoiceNativeRight=nativeRight;
+    hero.talkingWith=&npc;
+    gameMan->linesRemaining=2;
+    auto* choiceMouse=InventoryMouse::MouseEvents::active;
+    choiceMouse->InjectRight(cursor);
+    choiceMouse->ReleaseRight();
+    PollChoice();
+    assert(gameMan->speechSkips==beforeChoiceRight && gameMan->linesRemaining==2);
+    assert(nativeRight==beforeChoiceNativeRight && nativeHandlers==npcHandlers+1);
+    hero.talkingWith=nullptr;
     assert(ui->mouse.Position()==beforeNested && cursorWarps==0 && !input.enabled);
     assert(deviceChanges==beforeSwitch && deviceReleases==beforeRelease);
     PollChoice();
@@ -947,6 +1036,9 @@ int main(int argc, char** argv) {
     BeginTrade(&nativeManager,nullptr);
     Tick(); Render();
     assert(!PointerActive() && nativeTextures==npcTextures+1 && input.enabled && nativeCursorCount==-1);
+    const int tradeRight=nativeRight, tradeEscape=nativeEsc;
+    assert(DispatchInput(MOUSE_BUTTONRIGHT)==1 && nativeRight==tradeRight+1);
+    assert(DispatchInput(KEY_ESCAPE)==1 && nativeEsc==tradeEscape+1);
     nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
     View().IsDone=0;
     CollectOptions(&nativeManager,nullptr);

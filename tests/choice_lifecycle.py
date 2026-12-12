@@ -22,25 +22,25 @@ with TemporaryDirectory() as output:
     last = win32.index("class InventoryPointer", first)
     event_stub = r'''
 class MouseEvents {
-    bool (*filter)(UINT) = nullptr;
+    bool (*filter)(UINT, POINT) = nullptr;
     bool activation = false;
-    std::optional<POINT> queued, right;
+    std::optional<POINT> queued;
 public:
     static inline MouseEvents* active = nullptr;
-    struct State { std::optional<POINT> leftClick, wheelPosition, rightClick; int wheel = 0; };
+    struct State { std::optional<POINT> leftClick, wheelPosition; int wheel = 0; };
     MouseEvents(){assert(mock::engineAlive);++mock::liveMouseOwners;}
     ~MouseEvents(){assert(mock::engineAlive && active!=this);--mock::liveMouseOwners;}
-    void Filter(bool (*callback)(UINT)){filter=callback;}
+    void Filter(bool (*callback)(UINT, POINT)){filter=callback;}
     bool Restart(HWND){active=this;return true;}
     void Stop(){if(active==this)active=nullptr;Discard();}
-    void Discard(){queued.reset();right.reset();}
-    void DiscardChoices(){queued.reset();}
+    void Discard(){queued.reset();}
     bool TakeFocusLoss(){return std::exchange(activation,false);}
     void SignalActivation(){activation=true;}
-    void Inject(POINT point){queued=point;assert(filter(WM_LBUTTONDOWN));}
-    void InjectRight(POINT point){right=point;assert(filter(WM_RBUTTONDOWN));}
-    void Release(){assert(filter(WM_LBUTTONUP));}
-    State Take(){return {std::exchange(queued,std::nullopt),{},std::exchange(right,std::nullopt),0};}
+    void Inject(POINT point){queued=point;assert(filter(WM_LBUTTONDOWN,point));}
+    void InjectRight(POINT point,UINT message=WM_RBUTTONDOWN){assert(filter(message,point));}
+    void ReleaseRight(){assert(filter(WM_RBUTTONUP,mock::cursor));}
+    void Release(){assert(filter(WM_LBUTTONUP,mock::cursor));}
+    State Take(){return {std::exchange(queued,std::nullopt),{},0};}
 };
 
 '''

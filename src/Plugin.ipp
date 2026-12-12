@@ -278,7 +278,8 @@ bool ChoiceContext(const zCViewDialogChoice* choice) {
 }
 
 bool CanKeepPointer() {
-    return pointerSession && DialogInputAvailable() && ActiveChoiceSession() && !manager->IsWaitingForEnd
+    return pointerSession && DialogInputAvailable()
+        && (ActiveChoiceSession() || ActiveNpcSpeechSession()) && !manager->IsWaitingForEnd
         && (!manager->DlgChoice || manager->DlgChoice != manager->DlgStatus)
         && pointerSession->owner == manager && pointerSession->world == ogame->GetGameWorld()
         && pointerSession->hero == player && pointerSession->npc == manager->Npc;
@@ -287,8 +288,8 @@ bool CanKeepPointer() {
 bool SyncPointer() {
     // An important NPC greeting may start before any choice view has been painted.
     // Scope early ownership to the ordinary conversation layer, not ambient or cutscene text.
-    if (!pointerSession && DialogInputAvailable() && ActiveChoiceSession()
-        && !manager->IsWaitingForEnd && manager->Npc != player
+    if (!pointerSession && DialogInputAvailable() && ActiveNpcSpeechSession()
+        && !manager->IsWaitingForEnd
         && (!manager->DlgChoice || manager->DlgChoice != manager->DlgStatus)) {
         auto* speech = ogame->array_view[oCGame::GAME_VIEW_CONVERSATION];
         if (speech && speech->owner && speech->textLines.GetNextInList())
@@ -1007,7 +1008,8 @@ int __cdecl DispatchInput(int key) {
         lastPointer = ui ? ui->mouse.Position() : std::nullopt;
         keyboardHighlight = true;
     }
-    if (code == MOUSE_BUTTONRIGHT && CanKeepPointer() && ui && ui->mouse.IsActive()) return TRUE;
+    if (code == MOUSE_BUTTONRIGHT && ui
+        && (ui->mouse.OwnsRightPress() || (ui->mouse.IsActive() && CanKeepPointer()))) return TRUE;
     if (code == MOUSE_BUTTONLEFT || code == MOUSE_WHEELUP || code == MOUSE_WHEELDOWN) {
         if ((CanKeepPointer() && ui && ui->mouse.BlocksNative()) || CurrentFrame(choice)) return TRUE;
         // A button already swallowed by the window hook still owns its matching release.
@@ -1056,6 +1058,17 @@ void ClickChoice(zCViewDialogChoice& choice, Point point) {
     SubmitChoice(choice, *selected);
 }
 
+void RelaySpeechSkip() {
+    if (!ui || !ui->mouse.TakeRightPress() || !CanKeepPointer() || !ActiveNpcSpeechSession()
+        || player->GetTalkingWith() != manager->Npc || !gameMan) return;
+    auto* choice = manager->DlgChoice;
+    if (choice && HasRows(*choice) && ReadyToChoose(*choice)) return;
+
+    // The game manager handles this key by cancelling the current output unit.
+    // A generic callback dispatch can consume it before it reaches that handler.
+    gameMan->HandleEvent(MOUSE_BUTTONRIGHT);
+}
+
 void __cdecl PollChoice();
 auto PollHook = Union::CreateHook(reinterpret_cast<void*>(0x007A55C0), &PollChoice, Union::HookType::Hook_Detours);
 void __cdecl PollChoice() {
@@ -1074,19 +1087,17 @@ void __cdecl PollChoice() {
         SyncPointer();
     };
     sync();
+    RelaySpeechSkip();
     PollHook();
     if (finalShutdown) return;
     if (ui) ui->mouse.AfterNativePoll();
     sync();
+    RelaySpeechSkip();
 
     if (!ui || !ui->mouse.IsActive()) return;
     const auto actions = ui->mouse.Take();
     auto* choice = manager ? manager->DlgChoice : nullptr;
-    if (!CurrentFrame(choice)) {
-        // Forward one genuine Win32 right press to the original cancel/skip route.
-        if (actions.rightClick && CanKeepPointer()) InputHook(MOUSE_BUTTONRIGHT);
-        return;
-    }
+    if (!CurrentFrame(choice)) return;
     // Resolve the click against the last painted frame, before applying wheel movement.
     if (actions.click) {
         ClickChoice(*choice, *actions.click);

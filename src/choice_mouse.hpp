@@ -8,13 +8,15 @@ class ChoiceMouse {
     RECT client{};
     zCInput* owner = nullptr;
     bool active = false, listening = false, restoreDevice = false;
-    bool held = false, rightHeld = false;
+    bool held = false;
     static inline ChoiceMouse* current = nullptr;
     bool ownPress = false, releaseSeen = false, polledPress = false;
+    bool rightHeld = false, ownRightPress = false;
+    std::optional<POINT> rightPress;
 
     static void SetAcquireMouse() { reinterpret_cast<int(__cdecl*)()>(0x004D3D30)(); }
 
-    static bool Filter(UINT message) {
+    static bool Filter(UINT message, POINT at) {
         auto* self = current;
         if (!self) return false;
         switch (message) {
@@ -30,6 +32,20 @@ class ChoiceMouse {
             if (self->ownPress) self->releaseSeen = true;
             return true;
         case WM_RBUTTONDOWN:
+        case WM_RBUTTONDBLCLK:
+            if (!self->active) {
+                // A fresh press after release belongs to the new input context.
+                if (!self->rightHeld) self->ownRightPress = false;
+                return self->ownRightPress;
+            }
+            if (!std::exchange(self->rightHeld, true)) {
+                self->ownRightPress = true;
+                self->rightPress = at;
+            }
+            return true;
+        case WM_RBUTTONUP:
+            self->rightHeld = false;
+            return self->ownRightPress;
         case WM_MOUSEWHEEL:
             return self->active;
         default:
@@ -43,9 +59,13 @@ class ChoiceMouse {
         if (message == WM_NCDESTROY) {
             RemoveWindowSubclass(window, WindowInput, id);
             self.subclass = nullptr;
-        } else if (InventoryMouse::HasFocus(window)
-                   && (Filter(message) || (self.active && message == WM_MOUSEMOVE))) {
-            return 0;
+        } else if (InventoryMouse::HasFocus(window)) {
+            POINT at{};
+            if (InventoryMouse::RightButtonMessage(message)) {
+                at = {static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+                if (!ClientToScreen(window, &at)) at = {-1, -1};
+            }
+            if (Filter(message, at) || (self.active && message == WM_MOUSEMOVE)) return 0;
         }
         return DefSubclassProc(window, message, wp, lp);
     }
@@ -55,6 +75,8 @@ class ChoiceMouse {
         if (subclass) RemoveWindowSubclass(std::exchange(subclass, nullptr), WindowInput, 0);
         if (current == this) current = nullptr;
         window = nullptr;
+        ownRightPress = rightHeld = false;
+        rightPress.reset();
     }
 
     void RestoreDevice() {
@@ -104,14 +126,14 @@ public:
             cursor.Enter(window, client);
             events.Discard();
             held = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-            rightHeld = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+            if (!ownRightPress) rightHeld = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
             active = true;
         }
         return zinput == owner;
     }
 
     void DiscardChoices() {
-        events.DiscardChoices();
+        events.Discard();
         held = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
     }
 
@@ -121,13 +143,25 @@ public:
             RestoreDevice();
             owner = nullptr;
             events.Discard();
+            rightPress.reset();
         }
-        if (!ownPress) StopWatching();
+        if (!ownPress && !ownRightPress) StopWatching();
     }
 
     bool IsActive() const { return active; }
 
-    bool TakeFocusLoss() { return events.TakeFocusLoss(); }
+    bool TakeFocusLoss() {
+        const bool lost = events.TakeFocusLoss();
+        if (lost && !InventoryMouse::HasFocus(window)) rightPress.reset();
+        return lost;
+    }
+
+    bool OwnsRightPress() const { return ownRightPress && InventoryMouse::HasFocus(window); }
+
+    bool TakeRightPress() {
+        const auto point = std::exchange(rightPress, std::nullopt);
+        return active && ScreenPoint(point).has_value();
+    }
 
     bool BlocksNative() const {
         return InventoryMouse::HasFocus(window) && (active || ownPress);
@@ -139,8 +173,9 @@ public:
         if (ownPress && (releaseSeen || !InventoryMouse::HasFocus(window)
             || (polledPress && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)))) {
             ownPress = releaseSeen = polledPress = false;
-            if (!active) StopWatching();
         }
+        if (ownRightPress && (!rightHeld || !InventoryMouse::HasFocus(window))) ownRightPress = false;
+        if (window && !active && !ownPress && !ownRightPress) StopWatching();
     }
 
     std::optional<Point> Position() const {
@@ -152,7 +187,6 @@ public:
     struct Actions {
         std::optional<Point> click, wheelAt;
         int wheel = 0;
-        bool rightClick = false;
     };
 
     Actions Take() {
@@ -160,13 +194,9 @@ public:
         const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         const bool edge = down && !held;
         held = down;
-        const bool rightDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
-        const bool wasRightHeld = std::exchange(rightHeld, rightDown);
-        const bool rightEdge = rightDown && !wasRightHeld;
         if (listening)
-            return {ScreenPoint(input.leftClick), ScreenPoint(input.wheelPosition), input.wheel,
-                    ScreenPoint(input.rightClick).has_value()};
+            return {ScreenPoint(input.leftClick), ScreenPoint(input.wheelPosition), input.wheel};
         if (edge && !ownPress) ownPress = polledPress = true;
-        return {edge ? Position() : std::nullopt, std::nullopt, 0, rightEdge && Position().has_value()};
+        return {edge ? Position() : std::nullopt, std::nullopt, 0};
     }
 };

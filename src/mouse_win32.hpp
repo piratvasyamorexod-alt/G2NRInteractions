@@ -47,10 +47,14 @@ inline bool ClientBounds(HWND window, RECT& bounds) {
     return bounds.right > bounds.left && bounds.bottom > bounds.top;
 }
 
+inline bool RightButtonMessage(UINT message) {
+    return message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK || message == WM_RBUTTONUP;
+}
+
 class MouseEvents {
 public:
     struct State {
-        std::optional<POINT> leftClick, leftRelease, rightClick, wheelPosition;
+        std::optional<POINT> leftClick, leftRelease, wheelPosition;
         std::optional<PointerMotion> leftMotion;
         int wheel = 0;
         bool leftShift = false;
@@ -61,15 +65,15 @@ private:
     HWND window = nullptr;
     HHOOK mouseHook = nullptr, windowHook = nullptr;
     bool lostFocus = false;
-    bool (*filter)(UINT) = nullptr;
+    bool (*filter)(UINT, POINT) = nullptr;
     struct MouseEvent { POINT at; DWORD time; int delta; };
-    std::array<std::optional<MouseEvent>, 4> lastLowLevel;
+    std::array<std::optional<MouseEvent>, 3> lastLowLevel;
     std::optional<PointerMotion> leftMotion;
     State pending;
     int wheelDelta = 0;
 
     bool Watches(UINT message) const {
-        return message == WM_LBUTTONDOWN || message == WM_LBUTTONUP || message == WM_RBUTTONDOWN
+        return message == WM_LBUTTONDOWN || message == WM_LBUTTONUP || RightButtonMessage(message)
             || message == WM_MOUSEWHEEL || (message == WM_MOUSEMOVE && leftMotion.has_value());
     }
 
@@ -78,7 +82,7 @@ private:
             if (leftMotion) leftMotion->Extend(at.x, at.y);
             return;
         }
-        const int index = message == WM_LBUTTONDOWN ? 0 : message == WM_LBUTTONUP ? 1 : message == WM_RBUTTONDOWN ? 2 : 3;
+        const int index = message == WM_LBUTTONDOWN ? 0 : message == WM_LBUTTONUP ? 1 : 2;
         auto& previous = lastLowLevel[index];
         if (lowLevel) {
             previous = MouseEvent{at, time, delta};
@@ -102,9 +106,6 @@ private:
                 pending.leftRelease = at;
             }
             break;
-        case WM_RBUTTONDOWN:
-            pending.rightClick = at;
-            break;
         case WM_MOUSEWHEEL:
             pending.wheelPosition = at;
             wheelDelta += delta;
@@ -117,9 +118,11 @@ private:
             && HasFocus(activeWindow->window)) {
             auto& mouse = *activeWindow;
             const auto& input = *reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
-            mouse.Record(static_cast<UINT>(message), input.pt,
-                         static_cast<short>(HIWORD(input.mouseData)), input.time, true);
-            if (mouse.filter && mouse.filter(static_cast<UINT>(message))) return 1;
+            const auto kind = static_cast<UINT>(message);
+            if (!RightButtonMessage(kind)) {
+                mouse.Record(kind, input.pt, static_cast<short>(HIWORD(input.mouseData)), input.time, true);
+            }
+            if (mouse.filter && mouse.filter(kind, input.pt)) return 1;
         }
         return CallNextHookEx(nullptr, code, message, data);
     }
@@ -141,7 +144,11 @@ private:
                         return CallNextHookEx(nullptr, code, sent, data);
                     }
                     const int delta = message.message == WM_MOUSEWHEEL ? GET_WHEEL_DELTA_WPARAM(message.wParam) : 0;
-                    mouse.Record(message.message, at, delta, static_cast<DWORD>(GetMessageTime()), false);
+                    if (RightButtonMessage(message.message)) {
+                        if (mouse.filter) mouse.filter(message.message, at);
+                    } else {
+                        mouse.Record(message.message, at, delta, static_cast<DWORD>(GetMessageTime()), false);
+                    }
                 } else if (message.message == WM_LBUTTONDBLCLK && HasFocus(mouse.window)) {
                     POINT at{static_cast<short>(LOWORD(message.lParam)),
                              static_cast<short>(HIWORD(message.lParam))};
@@ -172,7 +179,7 @@ public:
     MouseEvents& operator=(const MouseEvents&) = delete;
     ~MouseEvents() { Stop(); }
 
-    void Filter(bool (*callback)(UINT)) { filter = callback; }
+    void Filter(bool (*callback)(UINT, POINT)) { filter = callback; }
 
     bool Start(HWND game) {
         if (!game || activeWindow) return false;
@@ -207,15 +214,6 @@ public:
 
     void Discard() {
         ClearPending();
-    }
-
-    void DiscardChoices() {
-        // List invalidation must not lose a pending native skip.
-        const auto rightClick = pending.rightClick;
-        const auto rightEvent = lastLowLevel[2];
-        ClearPending();
-        pending.rightClick = rightClick;
-        lastLowLevel[2] = rightEvent;
     }
 
     bool TakeFocusLoss() {
