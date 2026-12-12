@@ -108,9 +108,13 @@ int viewCreations=0, liveViews=0, liveMouseOwners=0;
 std::vector<std::array<int,4>> drawnBoxes;
 std::vector<std::string> drawnLabels;
 int nativeSpeechDraws = 0;
+void* nativeSpeechTexture = nullptr;
+void* speechSkinLoaded = nullptr;
+int nativeSpeechEffect = 0;
 struct zCView{
     zCView* owner{};
     void* backTex{};
+    int speechEffect{};
     int pposx{},pposy{},psizex{1920},psizey{1080};
     struct List {
         List* next{};
@@ -122,7 +126,7 @@ struct zCView{
     zCView()=default;
     zCView(int,int,int,int):pluginView(true){assert(engineAlive);++viewCreations;++liveViews;}
     ~zCView(){if(pluginView){assert(engineAlive);--liveViews;}}
-    void InsertBack(const zSTRING&){backTex=this;}
+    void InsertBack(const zSTRING& name){backTex=this;if(name.text=="G2NRI_SPEECH.TGA")speechSkinLoaded=backTex;}
     void SetAlphaBlendFunc(int){}
     void SetTransparency(int){}
     void SetColor(zCOLOR){}
@@ -367,7 +371,8 @@ int main(int argc, char** argv) {
     PollHook.ptr=[](){};
     SpeechFrameHook.ptr=[](zCView* view,void*) {
         if (view == ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]) {
-            assert(!view->backTex);
+            nativeSpeechTexture = view->backTex;
+            nativeSpeechEffect = view->speechEffect;
             ++nativeSpeechDraws;
         }
     };
@@ -434,7 +439,7 @@ int main(int argc, char** argv) {
     };
     if (argc>1 && std::string_view(argv[1])=="--quit-bypassed") {
         OpenMine();
-        assert(liveViews==3 && liveMouseOwners==1);
+        assert(liveViews==4 && liveMouseOwners==1);
         // Model an exit that skipped the lifecycle hook. CRT must never destroy the UI.
         engineAlive=false;
         return 0;
@@ -782,7 +787,25 @@ int main(int argc, char** argv) {
         Render();
         assert(!frame && PointerActive() && !input.enabled);
         assert(nativeSpeechDraws == beforeSpeech + 1 && conversation.backTex == &conversation);
-        assert(drawnBoxes.size() >= 5);
+        assert(speechSkinLoaded && nativeSpeechTexture == speechSkinLoaded);
+        assert(nativeSpeechTexture != &conversation);
+        const auto boxes = drawnBoxes.size();
+        // Engine still owns each frame, even when the previous line has been
+        // removed and its window is animating out before its successor opens.
+        conversation.textLines.next = nullptr;
+        conversation.speechEffect = 34;
+        PaintSpeechFrame(&conversation,nullptr);
+        assert(nativeSpeechEffect == 34 && nativeSpeechTexture == speechSkinLoaded);
+        assert(conversation.backTex == &conversation && drawnBoxes.size() == boxes);
+        conversation.textLines.next = &node;
+        conversation.speechEffect = 78;
+        PaintSpeechFrame(&conversation,nullptr);
+        assert(nativeSpeechEffect == 78 && nativeSpeechTexture == speechSkinLoaded);
+        assert(conversation.backTex == &conversation && drawnBoxes.size() == boxes);
+        nativeManager.Mode = Manager::INFO_MGR_MODE_TRADE;
+        PaintSpeechFrame(&conversation,nullptr);
+        assert(nativeSpeechTexture == &conversation);
+        nativeManager.Mode = Manager::INFO_MGR_MODE_INFO;
         ogame->array_view[oCGame::GAME_VIEW_CONVERSATION] = nullptr;
         nativeManager.IsWaitingForScript = 0;
         nativeManager.DlgChoice = choices;
@@ -961,10 +984,10 @@ int main(int argc, char** argv) {
 
     // Ordinary dialogue exit and session replacement complete while the engine is still live.
     OpenMine();
-    assert(liveViews==3 && liveMouseOwners==1 && PointerActive());
+    assert(liveViews==4 && liveMouseOwners==1 && PointerActive());
     ExitInfoSession(&nativeManager,nullptr);
     EndInfoSession(&nativeManager,nullptr);
-    assert(!finalShutdown && !PointerActive() && liveViews==3);
+    assert(!finalShutdown && !PointerActive() && liveViews==4);
     const int beforeSwitches=viewCreations;
     LoadSave(ogame,nullptr,1,1);
     OpenMine();
@@ -975,7 +998,7 @@ int main(int argc, char** argv) {
     GameDone(ogame,nullptr);
     assert(!finalShutdown && !liveViews);
     OpenMine();
-    assert(viewCreations==beforeSwitches+12 && PointerActive());
+    assert(viewCreations==beforeSwitches+16 && PointerActive());
 
     // Quit while the overlay is live, with no opportunity for a final plugin frame.
     const int beforeQuit=viewCreations;

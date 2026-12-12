@@ -6,7 +6,7 @@ $template = Join-Path $Workspace "union-plugin-template"
 $templateCommit = "42a8a0cb61a5390696cdbcfe1a918c9e1b25b6f8"
 $build = Join-Path $Workspace "compiled"
 $release = Join-Path $root "release"
-$pluginVersion = "0.1.9.0"
+$pluginVersion = "0.1.10.0"
 New-Item -ItemType Directory -Force -Path $Workspace, $release | Out-Null
 function Check($msg) { if ($LASTEXITCODE -ne 0) { throw "$msg (code $LASTEXITCODE)" } }
 if (!(Test-Path (Join-Path $template ".git"))) {
@@ -29,6 +29,7 @@ $textureDir = Join-Path $template "vdf/_Work/Data/Textures/_Compiled"
 New-Item -ItemType Directory -Force -Path $textureDir | Out-Null
 Copy-Item (Join-Path $root "textures/G2NRIAX_SOLID-C.TEX") $textureDir -Force
 Copy-Item (Join-Path $root "textures/G2NRI_CURSOR-C.TEX") $textureDir -Force
+Copy-Item (Join-Path $root "textures/G2NRI_SPEECH-C.TEX") $textureDir -Force
 $cmake = Join-Path $template "CMakeLists.txt"
 $body = [IO.File]::ReadAllText($cmake)
 $body = $body.Replace("project(UnionPlugin", "project(G2NRInteractions")

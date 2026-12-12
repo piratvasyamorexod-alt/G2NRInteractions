@@ -32,6 +32,7 @@ struct Visuals {
     zCView color{0, 0, 8192, 8192};
     zCView text{0, 0, 8192, 8192};
     zCView pointer{0, 0, 8192, 8192};
+    zCView speech{0, 0, 8192, 8192};
     ChoiceZoom zoom;
 
     Visuals() {
@@ -41,6 +42,7 @@ struct Visuals {
         pointer.InsertBack(zSTRING("G2NRI_CURSOR.TGA"));
         pointer.SetAlphaBlendFunc(zRND_ALPHA_FUNC_BLEND);
         pointer.SetTransparency(255);
+        speech.InsertBack(zSTRING("G2NRI_SPEECH.TGA"));
     }
 
     void Fill(Box box, unsigned long ink) {
@@ -933,35 +935,20 @@ void __fastcall BlitChoice(zCViewPrint* self, void* edx) {
     DrawChoicePass(self, [&] { BlitHook(self, edx); });
 }
 
-// Only replace the ordinary conversation background. The native view continues
-// to draw and time its text, while ambient/cutscene views are left untouched.
+// Keep the native draw path for opening, fading and closing. Only the texture
+// changes during Blit; the native view still owns the original and its FX state.
 void __fastcall PaintSpeechFrame(zCView*, void*);
 auto SpeechFrameHook = Union::CreateHook(SIGNATURE_OF(&zCView::Blit),
     &PaintSpeechFrame, Union::HookType::Hook_Detours);
 void __fastcall PaintSpeechFrame(zCView* self, void* edx) {
     if (!finalShutdown && !loadDepth && ogame && screen && zrenderer && player
         && self == ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]
-        && self->owner && self->backTex && self->textLines.GetNextInList()
-        && ActiveChoiceSession() && manager->Npc != player) {
-        const Box box{self->pposx, self->pposy, self->psizex, self->psizey};
-        if (box.w > 2 && box.h > 2) {
-            if (auto* view = EnsureVisuals(); view && view->color.backTex) {
-                const auto zoom = view->zoom;
-                const auto alpha = zrenderer->GetAlphaBlendSource();
-                view->zoom = {box, 1.0f};
-                zrenderer->SetAlphaBlendSource(zRND_ALPHA_SOURCE_MATERIAL);
-                view->Fill(box, Background);
-                view->Fill({box.x, box.y, box.w, 1}, Border);
-                view->Fill({box.x, box.Bottom() - 1, box.w, 1}, Border);
-                view->Fill({box.x, box.y + 1, 1, box.h - 2}, Border);
-                view->Fill({box.Right() - 1, box.y + 1, 1, box.h - 2}, Border);
-                zrenderer->SetAlphaBlendSource(alpha);
-                view->zoom = zoom;
-                auto* background = std::exchange(self->backTex, nullptr);
-                SpeechFrameHook(self, edx);
-                self->backTex = background;
-                return;
-            }
+        && self->owner && self->backTex && ActiveChoiceSession() && manager->Npc != player) {
+        if (auto* view = EnsureVisuals(); view && view->speech.backTex) {
+            auto* background = std::exchange(self->backTex, view->speech.backTex);
+            SpeechFrameHook(self, edx);
+            self->backTex = background;
+            return;
         }
     }
     SpeechFrameHook(self, edx);
