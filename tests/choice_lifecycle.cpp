@@ -840,10 +840,16 @@ int main(int argc, char** argv) {
         assert(gameMan->speechSkips==beforeSkip+1 && gameMan->linesRemaining==1);
         mouse->InjectRight(cursor);
         PollChoice();
+        assert(gameMan->speechSkips==beforeSkip+1 && nativeRight==beforeNativeRight);
+        focus=false;
+        mouse->ReleaseRight();
+        focus=true;
+        mouse->InjectRight(cursor);
+        PollChoice();
+        assert(gameMan->speechSkips==beforeSkip+2 && nativeRight==beforeNativeRight);
         mouse->ReleaseRight();
         PollChoice();
-        assert(gameMan->speechSkips==beforeSkip+1 && nativeRight==beforeNativeRight);
-        assert(nativeHandlers==beforeNativeChoice && nativeEsc==beforeEscape);
+        assert(gameMan->speechSkips==beforeSkip+2 && nativeHandlers==beforeNativeChoice && nativeEsc==beforeEscape);
         PollHook.ptr=[](){};
         hero.talkingWith=nullptr;
         nativeManager.Mode = Manager::INFO_MGR_MODE_INFO;

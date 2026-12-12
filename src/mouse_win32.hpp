@@ -114,15 +114,19 @@ private:
     }
 
     static LRESULT CALLBACK Observe(int code, WPARAM message, LPARAM data) {
-        if (code == HC_ACTION && activeWindow && activeWindow->Watches(static_cast<UINT>(message))
-            && HasFocus(activeWindow->window)) {
+        if (code == HC_ACTION && activeWindow && activeWindow->Watches(static_cast<UINT>(message))) {
             auto& mouse = *activeWindow;
             const auto& input = *reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
             const auto kind = static_cast<UINT>(message);
-            if (!RightButtonMessage(kind)) {
-                mouse.Record(kind, input.pt, static_cast<short>(HIWORD(input.mouseData)), input.time, true);
+            if (HasFocus(mouse.window)) {
+                if (!RightButtonMessage(kind)) {
+                    mouse.Record(kind, input.pt, static_cast<short>(HIWORD(input.mouseData)), input.time, true);
+                }
+                if (mouse.filter && mouse.filter(kind, input.pt)) return 1;
+            } else if (kind == WM_RBUTTONUP && mouse.filter) {
+                // End a captured press even if the player released it in another window.
+                mouse.filter(kind, input.pt);
             }
-            if (mouse.filter && mouse.filter(kind, input.pt)) return 1;
         }
         return CallNextHookEx(nullptr, code, message, data);
     }
