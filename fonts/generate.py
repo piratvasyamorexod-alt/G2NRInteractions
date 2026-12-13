@@ -26,7 +26,7 @@ def generate(font_path, line_height):
         if bottom - top <= line_height - 2:
             break
 
-    width, height = 512, 256 if line_height == 20 else 512
+    width, height = (1024, 512) if line_height >= 41 else (512, 256 if line_height == 20 else 512)
     alpha = Image.new("L", (width, height))
     draw = ImageDraw.Draw(alpha)
     widths = []
@@ -51,7 +51,7 @@ def generate(font_path, line_height):
         x += glyph_width + 2
 
     directory = Path(__file__).resolve().parent
-    metrics = f"1\\n{name}.TGA\\n".encode("ascii")
+    metrics = f"1\n{name}.TGA\n".encode("ascii")
     metrics += pack("<II", line_height, 256) + bytes(widths)
     metrics += b"".join(pack("<ff", *uv) for uv in upper + lower)
     (directory / f"{name}.FNT").write_bytes(metrics)
@@ -62,5 +62,5 @@ def generate(font_path, line_height):
 
 
 if __name__ == "__main__":
-    for line_height in (20, 24, 28):
+    for line_height in (20, 24, 28, 34, 41, 47):
         generate(sys.argv[1], line_height)

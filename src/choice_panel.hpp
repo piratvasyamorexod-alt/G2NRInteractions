@@ -14,6 +14,7 @@ struct Point {
 };
 struct Box {
     int x = 0, y = 0, w = 0, h = 0;
+    bool operator==(const Box&) const = default;
     int Right() const { return x + w; }
     int Bottom() const { return y + h; }
     bool Contains(Point p) const { return x <= p.x && p.x < Right() && y <= p.y && p.y < Bottom(); }
@@ -101,6 +102,56 @@ inline int ExitIndex(const std::vector<std::string>& choices, int nativeBye, std
     if (nativeBye < 0 || nativeBye >= static_cast<int>(choices.size()) || descriptor.empty()
         || choices[nativeBye] != descriptor) return -1;
     return std::count(choices.begin(), choices.end(), descriptor) == 1 ? nativeBye : -1;
+}
+
+struct SpeechLayout {
+    int width, height, padding;
+};
+
+template<class Measure>
+std::optional<SpeechLayout> FitSpeech(int width, int height, int fontHeight,
+                                      std::string_view speaker, std::string_view text, Measure measure) {
+    if (speaker.size() + text.size() > 4096) return std::nullopt;
+    const int padding = std::clamp(height / 60, 8, 18);
+    // ZenGin indents at the beginning of each native line and measures each word.
+    const int indent = 24;
+    const int extra = 2 * padding + indent;
+    const int frameWidth = std::clamp((std::max)(measure(speaker), measure(text)) + extra,
+                                     width / 2, width * 5 / 6);
+    const int textWidth = frameWidth - extra;
+    const int space = measure(" ");
+    int lines = 0;
+    for (auto part : {speaker, text}) {
+        if (part.empty()) continue;
+        ++lines;
+        int used = 0;
+        while (!part.empty()) {
+            if (part.front() == '\r' || part.front() == '\n') {
+                const bool crlf = part.starts_with("\r\n");
+                part.remove_prefix(crlf ? 2 : 1);
+                ++lines;
+                used = 0;
+                continue;
+            }
+            if (part.front() == ' ' || part.front() == '\t') {
+                used += space;
+                part.remove_prefix(1);
+                continue;
+            }
+            const auto word = part.substr(0, part.find_first_of(" \t\r\n"));
+            const int pixels = measure(word) + space;
+            if (pixels > textWidth) return std::nullopt;
+            if (used + pixels > textWidth) {
+                ++lines;
+                used = 0;
+            }
+            used += pixels - space;
+            part.remove_prefix(word.size());
+        }
+    }
+    const int frameHeight = (std::max)(80, (lines + 1) * fontHeight + 2 * padding);
+    if (frameHeight > height / 2) return std::nullopt;
+    return SpeechLayout{frameWidth, frameHeight, padding};
 }
 
 template<class Measure>

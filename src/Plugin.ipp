@@ -100,6 +100,11 @@ struct UiResources {
 UiResources* ui = nullptr;
 bool finalShutdown = false;
 std::optional<Frame> frame;
+struct SpeechBounds {
+    zCView* view;
+    Box native, styled;
+};
+std::optional<SpeechBounds> speechBounds;
 struct PointerSession {
     const Manager* owner;
     const oCWorld* world;
@@ -305,18 +310,25 @@ bool SupportsDialogueText(zCFont& original, std::string_view text) {
     return true;
 }
 
-zCFont* LargerDialogueFont(zCFont* original) {
+int DialogueFontLimit(bool speech) {
+    const bool large = !zoptions || zoptions->ReadBool(zSTRING("G2NRInteractions"), "LargeDialogueText", 1);
+    const int height = screen->psizey;
+    if (height >= 900) return speech ? (large ? 47 : 34) : (large ? 41 : 28);
+    if (height >= 650) return speech ? (large ? 34 : 28) : (large ? 28 : 24);
+    return speech ? (large ? 28 : 24) : (large ? 24 : 20);
+}
+
+template<class Accept>
+zCFont* LargerDialogueFont(zCFont* original, bool speech, Accept accept) {
     if (!original || !zfontman || screen->psizex < 640 || screen->psizey < 480) return nullptr;
-    const int height = original->GetFontY();
-    constexpr int sizes[]{20, 24, 28};
-    constexpr const char* names[]{"G2NRI_DIALOG20.TGA", "G2NRI_DIALOG24.TGA", "G2NRI_DIALOG28.TGA"};
-    for (std::size_t i = 0; i < std::size(sizes); ++i) {
-        // Keep custom fonts that are already large and cap the size at small viewports.
-        if (sizes[i] * 100 < height * 112 || sizes[i] * 100 > height * 124 || sizes[i] > screen->psizey / 24)
-            continue;
-        const int index = zfontman->Load(zSTRING(names[i]));
+    constexpr int sizes[]{47, 41, 34, 28, 24, 20};
+    const int limit = DialogueFontLimit(speech);
+    for (const int size : sizes) {
+        if (size <= original->GetFontY() || size > limit) continue;
+        const auto name = "G2NRI_DIALOG" + std::to_string(size) + ".TGA";
+        const int index = zfontman->Load(zSTRING(name.c_str()));
         auto* font = index >= 0 && index < zfontman->GetNumber() ? zfontman->GetFont(index) : nullptr;
-        return font && font->GetFontY() == sizes[i] && font->GetFontTexture() ? font : nullptr;
+        if (font && font->GetFontY() == size && font->GetFontTexture() && accept(font)) return font;
     }
     return nullptr;
 }
@@ -571,12 +583,6 @@ bool PrepareChoice(zCViewDialogChoice& view) {
         }
         const int exit = manager->Mode == Manager::INFO_MGR_MODE_INFO
             ? ExitIndex(choices, manager->IndexBye, ExitDescriptor()) : -1;
-        auto* font = nativeFont;
-        if (RealNpcDialogue() && std::all_of(choices.begin(), choices.end(), [nativeFont](const auto& text) {
-            return SupportsDialogueText(*nativeFont, text);
-        })) {
-            if (auto* larger = LargerDialogueFont(nativeFont)) font = larger;
-        }
         const auto build = [&](zCFont* chosen) {
             const auto measure = [chosen](std::string_view word) {
                 return chosen->GetFontX(zSTRING(std::string(word).c_str()));
@@ -587,11 +593,16 @@ bool PrepareChoice(zCViewDialogChoice& view) {
                 panel = BuildPanel(screen->psizex, screen->psizey, chosen->GetFontY(), choices, exit, measure, ceiling);
             return panel;
         };
-        auto panel = build(font);
-        if (!panel && font != nativeFont) {
-            font = nativeFont;
-            panel = build(font);
+        auto* font = nativeFont;
+        std::optional<Panel> panel;
+        if (RealNpcDialogue() && std::all_of(choices.begin(), choices.end(), [nativeFont](const auto& text) {
+            return SupportsDialogueText(*nativeFont, text);
+        })) {
+            if (auto* larger = LargerDialogueFont(nativeFont, false, [&](auto* candidate) {
+                return (panel = build(candidate)).has_value();
+            })) font = larger;
         }
+        if (!panel) panel = build(font);
         if (!panel) return false;
         panel->Follow(view.ChoiceSelected);
         frame.emplace(Frame{&view, manager->Npc, player, player->GetInteractMob(), manager->Info,
@@ -1016,20 +1027,45 @@ bool IsSpeechView(const zCView* view) {
 }
 
 void __fastcall PrepareSpeech(zCView*, void*, const zSTRING&, const zSTRING&, float, zCOLOR&);
-auto PrepareSpeechHook = Union::CreateHook(SIGNATURE_OF(&zCView::DialogMessageCXY),
+auto PrepareSpeechHook = Union::CreateHook(SIGNATURE_OF(&zCView::PrintMessageCXY),
     &PrepareSpeech, Union::HookType::Hook_Detours);
 void __fastcall PrepareSpeech(zCView* self, void* edx, const zSTRING& speaker, const zSTRING& text,
                              float duration, zCOLOR& color) {
-    if (IsSpeechView(self) && self->font && SupportsDialogueText(*self->font, speaker.ToChar())
-        && SupportsDialogueText(*self->font, text.ToChar())) {
-        if (auto* font = LargerDialogueFont(self->font)) {
-            auto* original = std::exchange(self->font, font);
-            auto ink = Ink((color.dword & 0xFF000000) | (DialoguePaper & 0x00FFFFFF));
-            // Let ZenGin size, wrap and time the lines using the new metrics.
-            // Its zCViewText entries retain the selected font for native BlitText.
-            PrepareSpeechHook(self, edx, speaker, text, duration, ink);
-            self->font = original;
-            return;
+    if (ogame && screen && self->owner == screen && self == ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]) {
+        Box native{self->vposx, self->vposy, self->vsizex, self->vsizey};
+        if (speechBounds && speechBounds->view == self && speechBounds->styled == native) {
+            native = speechBounds->native;
+            self->SetSize(native.w, native.h);
+            self->SetPos(native.x, native.y);
+        }
+        speechBounds.reset();
+        if (IsSpeechView(self) && self->font && SupportsDialogueText(*self->font, speaker.ToChar())
+            && SupportsDialogueText(*self->font, text.ToChar())) {
+            std::optional<SpeechLayout> layout;
+            const int width = screen->psizex, height = screen->psizey;
+            if (auto* font = LargerDialogueFont(self->font, true, [&](auto* candidate) {
+                const auto measure = [candidate](std::string_view value) {
+                    return candidate->GetFontX(zSTRING(std::string(value).c_str()));
+                };
+                return (layout = FitSpeech(width, height, candidate->GetFontY(),
+                                           speaker.ToChar(), text.ToChar(), measure)).has_value();
+            })) {
+                const int top = std::clamp(self->pposy, layout->padding, height / 2 - layout->height + layout->padding);
+                self->SetSize(screen->anx(layout->width), screen->any(layout->height));
+                self->SetPos(screen->anx((width - layout->width) / 2), screen->any(top));
+                speechBounds = SpeechBounds{self, native, {self->vposx, self->vposy, self->vsizex, self->vsizey}};
+                self->px1 = self->anx(layout->padding);
+                self->px2 = 8192 - self->px1;
+                self->py1 = self->any(layout->padding);
+                self->py2 = 8192 - self->py1;
+                auto* original = std::exchange(self->font, font);
+                auto ink = Ink((color.dword & 0xFF000000) | (DialoguePaper & 0x00FFFFFF));
+                // After DialogMessageCXY opens the view, ZenGin wraps both the message and name
+                // and stores this font in their zCViewText entries.
+                PrepareSpeechHook(self, edx, speaker, text, duration, ink);
+                self->font = original;
+                return;
+            }
         }
     }
     PrepareSpeechHook(self, edx, speaker, text, duration, color);
@@ -1204,6 +1240,7 @@ void __cdecl PollChoice() {
 }
 
 void ResetSession() {
+    speechBounds.reset();
     goldRun.reset();
     bindings.clear();
     boundView = nullptr;

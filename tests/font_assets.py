@@ -3,9 +3,10 @@ from pathlib import Path
 from struct import unpack_from
 
 fonts = Path(__file__).resolve().parents[1] / "fonts"
-for size in (20, 24, 28):
+caps = {20: 10, 24: 13, 28: 15, 34: 19, 41: 23, 47: 27}
+for size, cap in caps.items():
     name = f"G2NRI_DIALOG{size}"
-    version, texture_name, metrics = (fonts / f"{name}.FNT").read_bytes().split(b"\\n", 2)
+    version, texture_name, metrics = (fonts / f"{name}.FNT").read_bytes().split(bytes([10]), 2)
     assert version == b"1" and texture_name == f"{name}.TGA".encode()
     assert unpack_from("<II", metrics) == (size, 256)
     assert len(metrics) == 8 + 256 * 17
@@ -26,6 +27,11 @@ for size in (20, 24, 28):
         mask = b"".join(texture[39 + (y * width + x0) * 4:39 + (y * width + x1) * 4:4] for y in range(y0, y1))
         assert max(mask) > 127, (name, char)
         assert not any(mask[:x1 - x0]) and not any(mask[-(x1 - x0):]), (name, char)
+        if char == "Н":
+            row_width = x1 - x0
+            ink = [row for row in range(size)
+                   if max(mask[row * row_width:(row + 1) * row_width]) > 127]
+            assert ink[-1] - ink[0] + 1 == cap, (name, ink)
         if char in "ЕЁеё":
             glyphs.add(mask)
     assert len(glyphs) == 4

@@ -105,13 +105,13 @@ struct zSTRING {
 struct zCOLOR {unsigned long dword;};
 struct zCFont{
     int height=17;
-    int GetFontX(const zSTRING& value){return value.Length()*(height==17 ? 9 : 11);}
+    int GetFontX(const zSTRING& value){return value.Length()*(height==17 ? 9 : height / 2);}
     int GetFontY(){return height;}
     int GetWidth(char){return 0;}
     void* GetFontTexture(){return this;}
 } font;
 struct FontManager{
-    std::array<zCFont,3> assets{{{20},{24},{28}}};
+    std::array<zCFont,6> assets{{{20},{24},{28},{34},{41},{47}}};
     int Load(const zSTRING& name) {
         for (unsigned i=0;i<assets.size();++i)
             if (name.text=="G2NRI_DIALOG"+std::to_string(assets[i].height)+".TGA") return i;
@@ -121,6 +121,14 @@ struct FontManager{
     zCFont* GetFont(int i){return &assets.at(i);}
 } fontManager;
 FontManager* zfontman=&fontManager;
+struct Options {
+    bool largeDialogueText = true;
+    int ReadBool(const zSTRING& section, const char* key, int fallback) {
+        assert(section.text == "G2NRInteractions" && std::string_view(key) == "LargeDialogueText" && fallback == 1);
+        return largeDialogueText;
+    }
+} optionsStore;
+Options* zoptions=&optionsStore;
 bool engineAlive=true;
 int viewCreations=0, liveViews=0, liveMouseOwners=0;
 std::vector<std::array<int,4>> drawnBoxes;
@@ -134,7 +142,8 @@ int nativeSpeechMessages = 0;
 zCFont* nativeSpeechFont = nullptr;
 unsigned long nativeSpeechInk = 0;
 float nativeSpeechDuration = 0;
-std::string nativeSpeechText;
+std::string nativeSpeechText, nativeSpeaker;
+zCFont* nativeSpeakerFont = nullptr;
 zCFont* lastChoiceDrawFont = nullptr;
 struct zCView{
     zCView* owner{};
@@ -143,6 +152,8 @@ struct zCView{
     zCFont* font=&mock::font;
     zCOLOR fontColor{};
     int pposx{},pposy{},psizex{1920},psizey{1080};
+    int vposx{},vposy{},vsizex{8192},vsizey{8192};
+    int px1=50,py1=50,px2=8142,py2=8142;
     struct List {
         List* next{};
         List* GetNextInList(){return next;}
@@ -160,11 +171,13 @@ struct zCView{
     void Blit(){drawnBoxes.push_back({pposx,pposy,psizex,psizey});}
     void CreateText(int,int,const zSTRING& label,float,zCOLOR&,int,int){drawnLabels.push_back(label.text);}
     void SetFont(zCFont* newFont){font=newFont;lastChoiceDrawFont=newFont;}
-    void DialogMessageCXY(const zSTRING&,const zSTRING&,float,zCOLOR&){}
+    void PrintMessageCXY(const zSTRING&,const zSTRING&,float,zCOLOR&){}
+    void SetSize(int w,int h) { vsizex=w; vsizey=h; psizex=w*owner->psizex/8192; psizey=h*owner->psizey/8192; }
+    void SetPos(int x,int y) { vposx=x; vposy=y; pposx=x*owner->psizex/8192; pposy=y*owner->psizey/8192; }
     void ClrPrintwin(){}
     void DrawItems(){}
-    int anx(int value){return value;}
-    int any(int value){return value;}
+    int anx(int value){return pluginView ? value : 8192*value/psizex;}
+    int any(int value){return pluginView ? value : 8192*value/psizey;}
     int nay(int value){return value;}
 } screenStorage;
 zCView* screen=&screenStorage;
@@ -419,9 +432,10 @@ int main(int argc, char** argv) {
             ++nativeSpeechDraws;
         }
     };
-    PrepareSpeechHook.ptr=[](zCView* view,void*,const zSTRING&,const zSTRING& text,float duration,zCOLOR& ink) {
+    PrepareSpeechHook.ptr=[](zCView* view,void*,const zSTRING& speaker,const zSTRING& text,float duration,zCOLOR& ink) {
         ++nativeSpeechMessages;
-        nativeSpeechFont=view->font;
+        nativeSpeechFont=nativeSpeakerFont=view->font;
+        nativeSpeaker=speaker.text;
         nativeSpeechInk=ink.dword;
         nativeSpeechDuration=duration;
         nativeSpeechText=text.text;
@@ -837,17 +851,37 @@ int main(int argc, char** argv) {
         nativeManager.Mode = Manager::INFO_MGR_MODE_IMPORTANT;
         conversation.speechEffect = 12;
         const zSTRING cyrillic("\xC2\xF3\xEB\xFC\xF4\xE8\xE0\xF1 \xB8 \xC6");
-        const zSTRING longSpeech((cyrillic.text + " ").append(230, 'a').c_str());
+        std::string paragraph;
+        for (int i=0;i<15;++i) paragraph+=cyrillic.text + " ";
+        const zSTRING longSpeech(paragraph.c_str());
         zCOLOR nativeInk{0xCCAAAAAA};
         const int messages = nativeSpeechMessages;
-        PrepareSpeech(&conversation,nullptr,cyrillic,longSpeech,3210.0f,nativeInk);
-        assert(nativeSpeechMessages==messages+1 && nativeSpeechFont->height==20);
-        assert(nativeSpeechDuration==3210.0f && nativeSpeechText==longSpeech.text);
+        // Model the stock DialogMessageCXY call which opens the view and then
+        // invokes the hook at PrintMessageCXY with a separate dialog timer.
+        const auto speak = [&] {
+            conversation.px1=conversation.py1=50;
+            conversation.px2=conversation.py2=8142;
+            PrepareSpeech(&conversation,nullptr,cyrillic,longSpeech,-1.0f,nativeInk);
+        };
+        speak();
+        assert(nativeSpeechMessages==messages+1 && nativeSpeechFont->height==47 && nativeSpeakerFont==nativeSpeechFont);
+        assert(nativeSpeechDuration==-1.0f && nativeSpeechText==longSpeech.text && nativeSpeaker==cyrillic.text);
         assert(nativeSpeechInk==0xCCF6EEDF && conversation.font==&font && nativeInk.dword==0xCCAAAAAA);
+        assert(conversation.psizex<=1600 && conversation.psizey>4*47 && conversation.psizey<=540);
+        assert(conversation.px1>50 && conversation.px2<8142 && conversation.py1>50 && conversation.py2<8142);
+        optionsStore.largeDialogueText=false;
+        speak();
+        assert(nativeSpeechFont->height==34);
+        optionsStore.largeDialogueText=true;
         screen->psizex=640;screen->psizey=480;
-        PrepareSpeech(&conversation,nullptr,cyrillic,longSpeech,1000.0f,nativeInk);
-        assert(nativeSpeechFont->height==20 && nativeSpeechText==longSpeech.text);
+        speak();
+        assert(nativeSpeechFont->height==28 && nativeSpeechText==longSpeech.text);
+        assert(conversation.psizex<=640 && conversation.pposy+conversation.psizey<480);
+        const zSTRING word(std::string(300, 'X').c_str());
+        PrepareSpeech(&conversation,nullptr,cyrillic,word,-1.0f,nativeInk);
+        assert(nativeSpeechFont==&font && conversation.vsizex==8192);
         screen->psizex=1920;screen->psizey=1080;
+        speak();
         PaintSpeechFrame(&conversation,nullptr);
         assert(speechSkinLoaded && nativeSpeechTexture == speechSkinLoaded && nativeSpeechEffect == 12);
         assert(conversation.backTex == &conversation);
@@ -1150,7 +1184,7 @@ int main(int argc, char** argv) {
         screen->psizex=viewport[0];screen->psizey=viewport[1];
         View().Select(0);
         Render();
-        assert(frame && frame->font->height==20 && lastChoiceDrawFont==frame->font);
+        assert(frame && frame->font->height==(viewport[1]==1080 ? 41 : 24) && lastChoiceDrawFont==frame->font);
         auto& panel=frame->panel;
         assert(panel.capacity>=2 && panel.MaxOffset()>0 && panel.frame.Right()<=viewport[0]);
         assert(panel.lines.size()>3 && panel.lines[0].choice==0 && panel.lines[1].choice==0);
