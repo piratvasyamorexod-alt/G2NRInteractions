@@ -34,7 +34,7 @@ foreach ($size in @(20, 24, 28)) {
   Copy-Item (Join-Path $root "fonts/G2NRI_DIALOG$size.FNT") $textureDir -Force
   Copy-Item (Join-Path $root "fonts/G2NRI_DIALOG$size-C.TEX") $textureDir -Force
 }
-Copy-Item (Join-Path $root "fonts/OFL.txt") (Join-Path $template "vdf/G2NRI-FONT-LICENSE.TXT") -Force
+Copy-Item (Join-Path $root "fonts/OFL.txt") (Join-Path $template "vdf/_Work/G2NRI-FONT-LICENSE.TXT") -Force
 $cmake = Join-Path $template "CMakeLists.txt"
 $body = [IO.File]::ReadAllText($cmake)
 $body = $body.Replace("project(UnionPlugin", "project(G2NRInteractions")
