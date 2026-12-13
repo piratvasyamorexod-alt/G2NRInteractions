@@ -17,6 +17,7 @@ constexpr unsigned long Border = 0xFF987A51;
 constexpr unsigned long Selected = 0xFF343526;
 constexpr unsigned long Hover = 0xFF272B1D;
 constexpr unsigned long Paper = 0xFFE7D3AB;
+constexpr unsigned long DialoguePaper = 0xFFF6EEDF;
 constexpr unsigned long Bright = 0xFFFFE6B9;
 
 #include "choice_mouse.hpp"
@@ -77,7 +78,8 @@ struct Frame {
     const oCMobInter* mob{};
     const oCInfo* info{};
     const oCWorld* world{};
-    const zCFont* font{};
+    const zCFont* nativeFont{};
+    zCFont* font{};
     Manager::zTInfoMgrMode mode{};
     int width{}, height{}, selected{};
     int scrollDelta{}, subtitleCeiling{};
@@ -285,6 +287,55 @@ bool CanKeepPointer() {
         && pointerSession->hero == player && pointerSession->npc == manager->Npc;
 }
 
+bool RealNpcDialogue() {
+    return player && ActiveNpcSpeechSession() && !player->GetInteractMob()
+        && (!manager->DlgChoice || manager->DlgChoice != manager->DlgStatus);
+}
+
+bool SupportsDialogueText(zCFont& original, std::string_view text) {
+    const bool ascii = std::all_of(text.begin(), text.end(), [](unsigned char ch) { return ch < 0x80; });
+    if (ascii || GetACP() == 1251) return true;
+
+    // The Russian Odyssey font can be active with a non-Cyrillic Windows locale.
+    constexpr unsigned char sample[]{0xA8, 0xB8, 0xC0, 0xC6, 0xD8, 0xE0, 0xE6, 0xFF};
+    constexpr int odysseyWidths[]{0, 0, 8, 13, 11, 8, 13, 9};
+    if (original.GetFontY() != 17) return false;
+    for (std::size_t i = 0; i < std::size(sample); ++i)
+        if (original.GetWidth(static_cast<char>(sample[i])) != odysseyWidths[i]) return false;
+    return true;
+}
+
+zCFont* LargerDialogueFont(zCFont* original) {
+    if (!original || !zfontman || screen->psizex < 640 || screen->psizey < 480) return nullptr;
+    const int height = original->GetFontY();
+    constexpr int sizes[]{20, 24, 28};
+    constexpr const char* names[]{"G2NRI_DIALOG20.TGA", "G2NRI_DIALOG24.TGA", "G2NRI_DIALOG28.TGA"};
+    for (std::size_t i = 0; i < std::size(sizes); ++i) {
+        // Keep custom fonts that are already large and cap the size at small viewports.
+        if (sizes[i] * 100 < height * 112 || sizes[i] * 100 > height * 124 || sizes[i] > screen->psizey / 24)
+            continue;
+        const int index = zfontman->Load(zSTRING(names[i]));
+        auto* font = index >= 0 && index < zfontman->GetNumber() ? zfontman->GetFont(index) : nullptr;
+        return font && font->GetFontY() == sizes[i] && font->GetFontTexture() ? font : nullptr;
+    }
+    return nullptr;
+}
+
+bool SuspendUnfocusedNpc() {
+    if (HasFocus()) {
+        handoff.Resume(GetTickCount64());
+        return false;
+    }
+    if (!RealNpcDialogue() || goldRun) return false;
+
+    // Keep the native list and its presentation snapshot. Retire only the input lease.
+    handoff.Suspend(GetTickCount64());
+    InvalidateChoice();
+    if (frame) frame->scrollDelta = 0;
+    ReleasePointer();
+    return true;
+}
+
 bool SyncPointer() {
     // An important NPC greeting may start before any choice view has been painted.
     // Scope early ownership to the ordinary conversation layer, not ambient or cutscene text.
@@ -409,7 +460,7 @@ std::string MiningLabel() {
 bool SameView(const Frame& previous, const zCViewDialogChoice* choice) {
     const auto* mob = player->GetInteractMob();
     return previous.view == choice && (previous.npc == manager->Npc || (manager->IsDone && !manager->Npc))
-        && previous.hero == player && (!mob || previous.mob == mob) && previous.font == choice->ViewFont.Font
+        && previous.hero == player && (!mob || previous.mob == mob) && previous.nativeFont == choice->ViewFont.Font
         && previous.world == ogame->GetGameWorld() && previous.width == screen->psizex
         && previous.height == screen->psizey;
 }
@@ -469,7 +520,7 @@ void PaintChoice(Visuals& view, const Frame& current, zCFont* font, float scale)
         const auto row = panel.Row(i);
         const bool highlighted = highlight.row == line.choice;
         if (highlighted) view.Fill(row, keyboardHighlight ? Selected : Hover);
-        view.Text(row, line.text, highlighted ? Bright : Paper, *font);
+        view.Text(row, line.text, highlighted ? Bright : (current.npc != current.hero ? DialoguePaper : Paper), *font);
     }
     if (const int max = panel.MaxOffset()) {
         const int height = box.h - 2 * panel.padding;
@@ -506,7 +557,7 @@ void PaintChoice(Visuals& view, const Frame& current, zCFont* font, float scale)
 }
 
 bool PrepareChoice(zCViewDialogChoice& view) {
-    auto* font = view.ViewFont.Font;
+    auto* nativeFont = view.ViewFont.Font;
     const int ceiling = SubtitleCeiling();
     if (!frame || !SameSession(*frame, &view) || !SameChoices(*frame, view)
         || frame->generation != choiceGeneration || frame->subtitleCeiling != ceiling) {
@@ -520,17 +571,31 @@ bool PrepareChoice(zCViewDialogChoice& view) {
         }
         const int exit = manager->Mode == Manager::INFO_MGR_MODE_INFO
             ? ExitIndex(choices, manager->IndexBye, ExitDescriptor()) : -1;
-        const auto measure = [font](std::string_view word) {
-            return font->GetFontX(zSTRING(std::string(word).c_str()));
+        auto* font = nativeFont;
+        if (RealNpcDialogue() && std::all_of(choices.begin(), choices.end(), [nativeFont](const auto& text) {
+            return SupportsDialogueText(*nativeFont, text);
+        })) {
+            if (auto* larger = LargerDialogueFont(nativeFont)) font = larger;
+        }
+        const auto build = [&](zCFont* chosen) {
+            const auto measure = [chosen](std::string_view word) {
+                return chosen->GetFontX(zSTRING(std::string(word).c_str()));
+            };
+            const int tabWidth = CurrentGold(view, false) ? measure(MiningLabel()) : 0;
+            auto panel = BuildPanel(screen->psizex, screen->psizey, chosen->GetFontY(), choices, exit, measure, ceiling, tabWidth);
+            if (!panel && tabWidth)
+                panel = BuildPanel(screen->psizex, screen->psizey, chosen->GetFontY(), choices, exit, measure, ceiling);
+            return panel;
         };
-        const int tabWidth = CurrentGold(view, false) ? measure(MiningLabel()) : 0;
-        auto panel = BuildPanel(screen->psizex, screen->psizey, font->GetFontY(), choices, exit, measure, ceiling, tabWidth);
-        if (!panel && tabWidth)
-            panel = BuildPanel(screen->psizex, screen->psizey, font->GetFontY(), choices, exit, measure, ceiling);
+        auto panel = build(font);
+        if (!panel && font != nativeFont) {
+            font = nativeFont;
+            panel = build(font);
+        }
         if (!panel) return false;
         panel->Follow(view.ChoiceSelected);
         frame.emplace(Frame{&view, manager->Npc, player, player->GetInteractMob(), manager->Info,
-                            ogame->GetGameWorld(), font, manager->Mode, screen->psizex, screen->psizey,
+                            ogame->GetGameWorld(), nativeFont, font, manager->Mode, screen->psizex, screen->psizey,
                             view.ChoiceSelected, 0, ceiling, choiceGeneration, false, false,
                             std::move(choices), std::move(*panel)});
     }
@@ -699,7 +764,7 @@ void __fastcall TrackManager(Manager* self, void* edx) {
     }
     manager = self;
     UpdateHook(self, edx);
-    if (finalShutdown) return;
+    if (finalShutdown || SuspendUnfocusedNpc()) return;
     auto* choice = self->DlgChoice;
     if (frame && !CurrentFrame(choice)) {
         if (ChoiceContext(choice) && SameView(*frame, choice)) InvalidateChoice();
@@ -914,7 +979,8 @@ void DrawChoicePass(zCViewDraw* self, DrawNative native) {
     }
     const bool interactive = paint && fresh && scale >= 1.0f && handoff.OwnsUI() && ReadyToChoose(*choice);
     if (interactive && !SyncPointer()) {
-        UseNativeUI("mouse-unavailable");
+        if (RealNpcDialogue()) InvalidateChoice();
+        else UseNativeUI("mouse-unavailable");
         native();
         return;
     }
@@ -926,7 +992,7 @@ void DrawChoicePass(zCViewDraw* self, DrawNative native) {
     if (paint && frame && ui && ui->visuals && scale > 0.0f) {
         frame->interactive = interactive && ReadyToChoose(*choice);
         if (!frame->interactive) SuspendChoiceInput();
-        PaintChoice(*ui->visuals, *frame, choice->ViewFont.Font, scale);
+        PaintChoice(*ui->visuals, *frame, frame->font, scale);
     } else {
         SuspendChoiceInput();
     }
@@ -944,19 +1010,46 @@ void __fastcall BlitChoice(zCViewPrint* self, void* edx) {
     DrawChoicePass(self, [&] { BlitHook(self, edx); });
 }
 
+bool IsSpeechView(const zCView* view) {
+    return !finalShutdown && !loadDepth && ogame && screen && zrenderer && player
+        && view == ogame->array_view[oCGame::GAME_VIEW_CONVERSATION] && ActiveNpcSpeechSession();
+}
+
+void __fastcall PrepareSpeech(zCView*, void*, const zSTRING&, const zSTRING&, float, zCOLOR&);
+auto PrepareSpeechHook = Union::CreateHook(SIGNATURE_OF(&zCView::DialogMessageCXY),
+    &PrepareSpeech, Union::HookType::Hook_Detours);
+void __fastcall PrepareSpeech(zCView* self, void* edx, const zSTRING& speaker, const zSTRING& text,
+                             float duration, zCOLOR& color) {
+    if (IsSpeechView(self) && self->font && SupportsDialogueText(*self->font, speaker.ToChar())
+        && SupportsDialogueText(*self->font, text.ToChar())) {
+        if (auto* font = LargerDialogueFont(self->font)) {
+            auto* original = std::exchange(self->font, font);
+            auto ink = Ink((color.dword & 0xFF000000) | (DialoguePaper & 0x00FFFFFF));
+            // Let ZenGin size, wrap and time the lines using the new metrics.
+            // Its zCViewText entries retain the selected font for native BlitText.
+            PrepareSpeechHook(self, edx, speaker, text, duration, ink);
+            self->font = original;
+            return;
+        }
+    }
+    PrepareSpeechHook(self, edx, speaker, text, duration, color);
+}
+
 // Keep the native draw path for opening, fading and closing. Only the texture
 // changes during Blit; the native view still owns the original and its FX state.
 void __fastcall PaintSpeechFrame(zCView*, void*);
 auto SpeechFrameHook = Union::CreateHook(SIGNATURE_OF(&zCView::Blit),
     &PaintSpeechFrame, Union::HookType::Hook_Detours);
 void __fastcall PaintSpeechFrame(zCView* self, void* edx) {
-    if (!finalShutdown && !loadDepth && ogame && screen && zrenderer && player
-        && self == ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]
-        && self->owner && self->backTex && ActiveNpcSpeechSession()) {
+    if (IsSpeechView(self) && self->owner && self->backTex) {
         if (auto* view = EnsureVisuals(); view && view->speech.backTex) {
             auto* background = std::exchange(self->backTex, view->speech.backTex);
+            auto* font = self->font;
+            const auto color = self->fontColor;
             SpeechFrameHook(self, edx);
             self->backTex = background;
+            self->font = font;
+            self->fontColor = color;
             return;
         }
     }
@@ -972,6 +1065,7 @@ void __fastcall GameRender(oCGame* game, void* edx) {
     }
     const bool outer = !rendering && game == ogame;
     if (outer) {
+        SuspendUnfocusedNpc();
         rendering = true;
         drewChoice = false;
     }
@@ -1078,6 +1172,7 @@ void __cdecl PollChoice() {
     }
     const auto sync = [] {
         const bool signaled = ui && ui->mouse.TakeFocusLoss();
+        if (SuspendUnfocusedNpc()) return;
         if (!HasFocus() && (frame || pointerSession || handoff.State() == ChoiceHandoff::Phase::Pending
                            || handoff.State() == ChoiceHandoff::Phase::Confirmed)) {
             UseNativeUI("focus-loss");

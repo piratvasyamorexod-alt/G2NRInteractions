@@ -1,6 +1,7 @@
 """Compile the production adapter against instrumented engine and Win32 boundaries."""
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 root = Path(__file__).resolve().parents[1]
@@ -54,3 +55,5 @@ public:
     subprocess.run([str(exe)], check=True)
     subprocess.run([str(exe), "--quit-without-ui"], check=True)
     subprocess.run([str(exe), "--quit-bypassed"], check=True)
+
+subprocess.run([sys.executable, str(root / "tests/font_assets.py")], check=True)

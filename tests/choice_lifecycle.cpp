@@ -35,7 +35,7 @@ using LPARAM=std::intptr_t;
 using UINT_PTR=std::uintptr_t;
 using DWORD_PTR=std::uintptr_t;
 using Subclass=LRESULT(*)(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
-constexpr UINT WM_NCDESTROY=1, WM_SETCURSOR=2, WM_MOUSEMOVE=3, WM_LBUTTONDOWN=4,
+constexpr UINT WM_ACTIVATEAPP=11, WM_NCDESTROY=1, WM_SETCURSOR=2, WM_MOUSEMOVE=3, WM_LBUTTONDOWN=4,
     WM_LBUTTONDBLCLK=5, WM_LBUTTONUP=6, WM_MOUSEWHEEL=7, WM_RBUTTONDOWN=8,
     WM_RBUTTONUP=9, WM_RBUTTONDBLCLK=10, HTCLIENT=1;
 constexpr int GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS=1, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT=2;
@@ -90,6 +90,8 @@ bool GetCursorInfo(CURSORINFO* info){
     info->hCursor=info->flags ? reinterpret_cast<void*>(3) : nullptr;
     return true;
 }
+unsigned codePage=1251;
+unsigned GetACP(){return codePage;}
 int WideCharToMultiByte(int,int,const wchar_t*,int,char* output,int size,void*,void*){
     std::strncpy(output,"Mine all",size);return 9;
 }
@@ -102,9 +104,23 @@ struct zSTRING {
 };
 struct zCOLOR {unsigned long dword;};
 struct zCFont{
-    int GetFontX(const zSTRING& value){return value.Length()*9;}
-    int GetFontY(){return 16;}
+    int height=17;
+    int GetFontX(const zSTRING& value){return value.Length()*(height==17 ? 9 : 11);}
+    int GetFontY(){return height;}
+    int GetWidth(char){return 0;}
+    void* GetFontTexture(){return this;}
 } font;
+struct FontManager{
+    std::array<zCFont,3> assets{{{20},{24},{28}}};
+    int Load(const zSTRING& name) {
+        for (unsigned i=0;i<assets.size();++i)
+            if (name.text=="G2NRI_DIALOG"+std::to_string(assets[i].height)+".TGA") return i;
+        return -1;
+    }
+    int GetNumber(){return static_cast<int>(assets.size());}
+    zCFont* GetFont(int i){return &assets.at(i);}
+} fontManager;
+FontManager* zfontman=&fontManager;
 bool engineAlive=true;
 int viewCreations=0, liveViews=0, liveMouseOwners=0;
 std::vector<std::array<int,4>> drawnBoxes;
@@ -114,10 +130,18 @@ void* nativeSpeechTexture = nullptr;
 void* lastNativeViewTexture = nullptr;
 void* speechSkinLoaded = nullptr;
 int nativeSpeechEffect = 0;
+int nativeSpeechMessages = 0;
+zCFont* nativeSpeechFont = nullptr;
+unsigned long nativeSpeechInk = 0;
+float nativeSpeechDuration = 0;
+std::string nativeSpeechText;
+zCFont* lastChoiceDrawFont = nullptr;
 struct zCView{
     zCView* owner{};
     void* backTex{};
     int speechEffect{};
+    zCFont* font=&mock::font;
+    zCOLOR fontColor{};
     int pposx{},pposy{},psizex{1920},psizey{1080};
     struct List {
         List* next{};
@@ -135,7 +159,8 @@ struct zCView{
     void SetColor(zCOLOR){}
     void Blit(){drawnBoxes.push_back({pposx,pposy,psizex,psizey});}
     void CreateText(int,int,const zSTRING& label,float,zCOLOR&,int,int){drawnLabels.push_back(label.text);}
-    void SetFont(zCFont*){}
+    void SetFont(zCFont* newFont){font=newFont;lastChoiceDrawFont=newFont;}
+    void DialogMessageCXY(const zSTRING&,const zSTRING&,float,zCOLOR&){}
     void ClrPrintwin(){}
     void DrawItems(){}
     int anx(int value){return value;}
@@ -393,6 +418,13 @@ int main(int argc, char** argv) {
             nativeSpeechEffect = view->speechEffect;
             ++nativeSpeechDraws;
         }
+    };
+    PrepareSpeechHook.ptr=[](zCView* view,void*,const zSTRING&,const zSTRING& text,float duration,zCOLOR& ink) {
+        ++nativeSpeechMessages;
+        nativeSpeechFont=view->font;
+        nativeSpeechInk=ink.dword;
+        nativeSpeechDuration=duration;
+        nativeSpeechText=text.text;
     };
     RenderHook.ptr=[](oCGame*,void*){
         if (auto* speech = ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]) PaintSpeechFrame(speech,nullptr);
@@ -804,6 +836,18 @@ int main(int argc, char** argv) {
         // A forced greeting starts in IMPORTANT before a choice list exists.
         nativeManager.Mode = Manager::INFO_MGR_MODE_IMPORTANT;
         conversation.speechEffect = 12;
+        const zSTRING cyrillic("\xC2\xF3\xEB\xFC\xF4\xE8\xE0\xF1 \xB8 \xC6");
+        const zSTRING longSpeech((cyrillic.text + " ").append(230, 'a').c_str());
+        zCOLOR nativeInk{0xCCAAAAAA};
+        const int messages = nativeSpeechMessages;
+        PrepareSpeech(&conversation,nullptr,cyrillic,longSpeech,3210.0f,nativeInk);
+        assert(nativeSpeechMessages==messages+1 && nativeSpeechFont->height==20);
+        assert(nativeSpeechDuration==3210.0f && nativeSpeechText==longSpeech.text);
+        assert(nativeSpeechInk==0xCCF6EEDF && conversation.font==&font && nativeInk.dword==0xCCAAAAAA);
+        screen->psizex=640;screen->psizey=480;
+        PrepareSpeech(&conversation,nullptr,cyrillic,longSpeech,1000.0f,nativeInk);
+        assert(nativeSpeechFont->height==20 && nativeSpeechText==longSpeech.text);
+        screen->psizex=1920;screen->psizey=1080;
         PaintSpeechFrame(&conversation,nullptr);
         assert(speechSkinLoaded && nativeSpeechTexture == speechSkinLoaded && nativeSpeechEffect == 12);
         assert(conversation.backTex == &conversation);
@@ -811,6 +855,12 @@ int main(int argc, char** argv) {
         ambient.owner = screen;
         ambient.backTex = &ambient;
         ogame->array_view[oCGame::GAME_VIEW_AMBIENT] = &ambient;
+        PrepareSpeech(&ambient,nullptr,cyrillic,longSpeech,123.0f,nativeInk);
+        assert(nativeSpeechFont==&font && nativeSpeechInk==nativeInk.dword);
+        codePage=1252;
+        PrepareSpeech(&conversation,nullptr,cyrillic,longSpeech,3210.0f,nativeInk);
+        assert(nativeSpeechFont==&font && nativeSpeechInk==nativeInk.dword);
+        codePage=1251;
         PaintSpeechFrame(&ambient,nullptr);
         assert(lastNativeViewTexture == &ambient && ambient.backTex == &ambient);
         ogame->array_view[oCGame::GAME_VIEW_AMBIENT] = nullptr;
@@ -824,6 +874,17 @@ int main(int argc, char** argv) {
         assert(nativeSpeechDraws == beforeSpeech + 1 && conversation.backTex == &conversation);
         assert(speechSkinLoaded && nativeSpeechTexture == speechSkinLoaded);
         assert(nativeSpeechTexture != &conversation);
+        const int warpsBefore=cursorWarps;
+        for (int i=0;i<2;++i) {
+            const int effect=conversation.speechEffect;
+            focus=false;
+            PollChoice(); Tick(); Render();
+            assert(!PointerActive() && input.enabled);
+            focus=true;
+            Tick(); Render(); PollChoice();
+            assert(PointerActive() && !input.enabled && cursorWarps==warpsBefore);
+            assert(nativeSpeechEffect==effect && nativeSpeechTexture==speechSkinLoaded && conversation.font==&font);
+        }
         const G2Interactions::Point greetingCursor{cursor.x,cursor.y};
         const int greetingDevices=deviceChanges;
         const int beforeSkip=gameMan->speechSkips;
@@ -1057,20 +1118,50 @@ int main(int argc, char** argv) {
     ogame->paused=false;
     Render();
     assert(PointerActive());
-    focus=false;
-    PollChoice(); Render();
-    assert(!frame && !PointerActive() && nativeTextures==npcTextures+2 && input.enabled && nativeCursorCount==-1);
-    focus=true;
-    Render();
-    assert(!frame && handoff.State()==ChoiceHandoff::Phase::NativeOnly);
-    // A verified, freshly collected list may recover in the same NPC conversation.
-    // The failed choice must never be resubmitted by the plugin.
     const int handlersBeforeRestore = nativeHandlers;
-    View().IsDone=0;
+    const int beforeFocusWarps = cursorWarps;
+    const auto focusGeneration=choiceGeneration;
+    const auto selection=View().ChoiceSelected;
+    const auto pointerBefore=ui->mouse.Position();
+    for (int i=0;i<2;++i) {
+        const auto rowBefore=frame->panel.Row(0);
+        InventoryMouse::MouseEvents::active->Inject({rowBefore.x+2,rowBefore.y+2});
+        const auto texturesBefore=nativeTextures;
+        focus=false;
+        PollChoice(); Tick(); Render();
+        assert(frame && !frame->interactive && !PointerActive() && input.enabled && nativeCursorCount==-1);
+        assert(nativeTextures==texturesBefore+1);
+        focus=true;
+        Tick(); Render(); PollChoice();
+        assert(frame && frame->interactive && handoff.OwnsUI() && PointerActive() && !input.enabled);
+        assert(nativeTextures==texturesBefore+1 && nativeHandlers==handlersBeforeRestore);
+        assert(choiceGeneration==focusGeneration && View().ChoiceSelected==selection);
+        assert(ui->mouse.Position()==pointerBefore && cursorWarps==beforeFocusWarps);
+    }
+
+    // Exercise actual option collection and rendering with a long CP1251 answer
+    // and enough rows to scroll, using the font which is actually painted.
+    std::string longAnswer;
+    for (int i=0;i<45;++i) longAnswer+="\xC4\xEB\xE8\xED\xED\xFB\xE9 \xEE\xF2\xE2\xE5\xF2 ";
+    const zSTRING oldAnswer=options[0].pd.description;
+    options[0].pd.description=zSTRING(longAnswer.c_str());
     CollectOptions(&nativeManager,nullptr);
-    Tick(); Render();
-    assert(frame && frame->interactive && handoff.OwnsUI() && PointerActive());
-    assert(nativeHandlers == handlersBeforeRestore);
+    for (const auto viewport : {std::array{1920,1080},std::array{640,480}}) {
+        screen->psizex=viewport[0];screen->psizey=viewport[1];
+        View().Select(0);
+        Render();
+        assert(frame && frame->font->height==20 && lastChoiceDrawFont==frame->font);
+        auto& panel=frame->panel;
+        assert(panel.capacity>=2 && panel.MaxOffset()>0 && panel.frame.Right()<=viewport[0]);
+        assert(panel.lines.size()>3 && panel.lines[0].choice==0 && panel.lines[1].choice==0);
+        frame->scrollDelta=96;
+        Render();
+        assert(frame->panel.offset==frame->panel.MaxOffset());
+        const auto last=frame->panel.Row(frame->panel.capacity-1);
+        assert(frame->panel.Hit({last.x,last.y})==2);
+    }
+    options[0].pd.description=oldAnswer;
+    screen->psizex=1920;screen->psizey=1080;
     startNpc();
     assert(frame->interactive && handoff.OwnsUI());
     { const LoadScope load; assert(!PointerActive() && !pointerSession); }

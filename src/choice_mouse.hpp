@@ -20,6 +20,9 @@ class ChoiceMouse {
         auto* self = current;
         if (!self) return false;
         switch (message) {
+        case WM_ACTIVATEAPP:
+            self->rightPress.reset();
+            return false;
         case WM_LBUTTONDOWN:
         case WM_LBUTTONDBLCLK:
             if (!self->active && !self->ownPress) return false;
@@ -59,6 +62,11 @@ class ChoiceMouse {
         if (message == WM_NCDESTROY) {
             RemoveWindowSubclass(window, WindowInput, id);
             self.subclass = nullptr;
+        } else if (message == WM_ACTIVATEAPP) {
+            if (!wp) {
+                self.events.Discard();
+                self.rightPress.reset();
+            }
         } else if (InventoryMouse::HasFocus(window)) {
             POINT at{};
             if (InventoryMouse::RightButtonMessage(message)) {

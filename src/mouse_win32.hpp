@@ -140,6 +140,8 @@ private:
                     || (message.message == WM_ACTIVATE && LOWORD(message.wParam) == WA_INACTIVE)) {
                     mouse.lostFocus = true;
                     mouse.ClearPending();
+                    if (message.message == WM_ACTIVATEAPP && mouse.filter)
+                        mouse.filter(WM_ACTIVATEAPP, {});
                 } else if (mouse.Watches(message.message) && HasFocus(mouse.window)) {
                     // Some wrappers deliver mouse input directly to the window.
                     POINT at{static_cast<short>(LOWORD(message.lParam)),

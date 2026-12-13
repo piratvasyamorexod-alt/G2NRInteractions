@@ -46,6 +46,14 @@ int main() {
     handoff.Confirm();
     assert(handoff.Observe(1601, false, true) == Outcome::Unchanged && !handoff.OwnsUI());
     handoff.Reset();
+    handoff.Begin(1000);
+    handoff.Suspend(1100);
+    handoff.Suspend(2000);
+    assert(handoff.Observe(8000, false, false) == Outcome::Unchanged);
+    handoff.Resume(8000);
+    assert(handoff.Observe(8100, false, false) == Outcome::Unchanged);
+    handoff.Confirm();
+    assert(handoff.Observe(8101, true, true) == Outcome::Complete);
     handoff.Begin(2000);
     assert(handoff.Observe(2010, true, true) == Outcome::Replaced && !handoff.OwnsUI());
     handoff.Reset();
