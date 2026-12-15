@@ -129,7 +129,7 @@ public:
             restoreDevice = owner->GetDeviceEnabled(zINPUT_MOUSE) != 0;
             if (restoreDevice) {
                 owner->SetDeviceEnabled(zINPUT_MOUSE, FALSE);
-                SetAcquireMouse();
+                if (!G2NRMouse::ReleaseGothicMouse()) SetAcquireMouse();
             }
             cursor.Enter(window, client);
             events.Discard();

@@ -1,6 +1,7 @@
 #include "choice_panel.hpp"
 #include "choice_handoff.hpp"
 #include "mouse_win32.hpp"
+#include "mouse_direct_input.hpp"
 
 #include <array>
 #include <cstdio>
