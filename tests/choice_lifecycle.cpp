@@ -204,7 +204,10 @@ struct zCViewDialogChoice : zCViewPrint {
     int HandleEvent(int key){if(key==KEY_RETURN){++nativeHandlers;if(inputRefused)return 0;IsDone=1;return 1;}return 0;}
     void AddChoice(zSTRING&,int){}
 };
-struct zCMenu { static void* GetActive(){return nullptr;} };
+void* activeMenu = nullptr;
+void* advertisedStats = nullptr;
+struct zCMenu { static void* GetActive(){return activeMenu;} };
+void* GetPropW(HWND, const wchar_t*) { return advertisedStats; }
 struct oCDocumentManager {
     bool active=false;
     bool GetEnableHandleEvent(){return active;}
@@ -396,6 +399,7 @@ int main(int argc, char** argv) {
     options[2].pd.description=zSTRING("Leave");
     NativeTextureHook.ptr=[](zCViewDraw*,void*){++nativeTextures;};
     NativeTextHook.ptr=[](zCViewDialogChoice*,void*){++nativeTexts;};
+    ChoiceEventHook.ptr=[](zCViewDialogChoice* view, void*, int key){return view->HandleEvent(key);};
     ChoiceFxHook.ptr=[](zCViewFX* view,void*){
         if (view->TimeOpen > 0 && view->TimeOpen >= view->DurationOpen) {
             view->TimeOpen=0;
@@ -1145,6 +1149,47 @@ int main(int argc, char** argv) {
     CollectOptions(&nativeManager,nullptr);
     Tick(); Render();
     assert(frame->interactive && frame->choices.at(1)=="Show goods" && nativeTextures==npcTextures+1);
+
+    // The stock training path is a nested INFO_MGR_MODE_CHOICE list.
+    nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;
+    nativeManager.Info=&options[0];
+    CollectSubchoicesHook.ptr=[](Manager*,oCInfo*) {
+        View().ListTextLines.clear();
+        View().Choices=0;
+        zSTRING five("Strength +5. Cost: 10 LP"), one("Strength +1"), agility("Agility"), back("Back");
+        AddOption(&View(),five,0);
+        AddOption(&View(),one,1);
+        AddOption(&View(),agility,2);
+        AddOption(&View(),back,3);
+        return 1;
+    };
+    assert(CollectSubchoices(&nativeManager,&options[0])==1);
+    Tick(); Render();
+    assert(frame && frame->interactive && frame->choices.at(0)=="Strength +5. Cost: 10 LP");
+    View().Select(1);
+    const int beforeStatsAccepted=nativeHandlers;
+    const int beforeStatsBackgrounds=nativeTextures;
+    int statsMenu{};
+    activeMenu=advertisedStats=&statsMenu;
+    ogame->paused=true;
+    PollChoice(); Render();
+    assert(frame && !frame->interactive && !PointerActive());
+    assert(frame->panel.frame.y>=screen->psizey/2 && View().ChoiceSelected==1);
+    assert(nativeTextures==beforeStatsBackgrounds && ogame->paused);
+    assert(ChoiceEvent(&View(),nullptr,KEY_RETURN)==0 && nativeHandlers==beforeStatsAccepted);
+    assert(ChoiceEvent(&View(),nullptr,KEY_ESCAPE)==0 && View().ChoiceSelected==1);
+    // Also collect an authoritative list while the status window is already above it.
+    assert(CollectSubchoices(&nativeManager,&options[0])==1);
+    Render();
+    assert(frame && !frame->interactive && !PointerActive() && nativeTextures==beforeStatsBackgrounds);
+    activeMenu=advertisedStats=nullptr;
+    ogame->paused=false;
+    Render(); PollChoice();
+    assert(frame && frame->interactive && PointerActive() && View().ChoiceSelected==1);
+    assert(nativeHandlers==beforeStatsAccepted && nativeTextures==beforeStatsBackgrounds);
+    nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
+    CollectOptions(&nativeManager,nullptr);
+    Tick(); Render();
 
     ogame->paused=true;
     PollChoice();

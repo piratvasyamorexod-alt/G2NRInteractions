@@ -285,6 +285,26 @@ bool ChoiceContext(const zCViewDialogChoice* choice) {
         && (ActiveChoiceSession() || (StandardChoiceMode() && manager->IsDone && !manager->Player && !manager->Npc));
 }
 
+bool StatsMenuActive() {
+    auto* menu = zCMenu::GetActive();
+    const auto window = InventoryMouse::WindowRoot(hWndApp);
+    return menu && window && GetPropW(window, L"G2NR.CharStats.Active") == menu;
+}
+
+bool ChoiceBehindStats(const zCViewDialogChoice* choice) {
+    return !finalShutdown && !loadDepth && ogame && screen && zrenderer && player && ActiveChoiceSession()
+        && manager->Npc != player && choice && choice == manager->DlgChoice && choice != manager->DlgStatus
+        && choice->ViewParent && StatsMenuActive();
+}
+
+int __fastcall ChoiceEvent(zCViewDialogChoice*, void*, int);
+auto ChoiceEventHook = Union::CreateHook(SIGNATURE_OF(&zCViewDialogChoice::HandleEvent),
+    &ChoiceEvent, Union::HookType::Hook_Detours);
+int __fastcall ChoiceEvent(zCViewDialogChoice* view, void* edx, int key) {
+    // The character menu has priority. A key it leaves unhandled cannot act on the dialogue below.
+    return ChoiceBehindStats(view) ? FALSE : ChoiceEventHook(view, edx, key);
+}
+
 bool CanKeepPointer() {
     return pointerSession && DialogInputAvailable()
         && (ActiveChoiceSession() || ActiveNpcSpeechSession()) && !manager->IsWaitingForEnd
@@ -956,8 +976,25 @@ void __fastcall PaintNativeText(zCViewDialogChoice* self, void* edx) {
 template<class DrawNative>
 void DrawChoicePass(zCViewDraw* self, DrawNative native) {
     auto* choice = !finalShutdown && manager ? manager->DlgChoice : nullptr;
-    if (!choice || self != choice || suppressedChoice == choice || !ChoiceContext(choice) || IsAutoChoiceView(choice)) {
+    const bool behindStats = choice && self == choice && ChoiceBehindStats(choice);
+    if (!choice || self != choice || suppressedChoice == choice || (!behindStats && !ChoiceContext(choice))
+        || IsAutoChoiceView(choice)) {
         native();
+        return;
+    }
+
+    if (behindStats) {
+        InvalidateChoice();
+        ReleasePointer();
+        if (frame) frame->scrollDelta = 0;
+        const bool paint = HasRows(*choice) && PrepareChoice(*choice);
+        const auto prior = std::exchange(suppressedChoice, choice);
+        native();
+        suppressedChoice = finalShutdown ? nullptr : prior;
+        if (finalShutdown) return;
+        drewChoice = true;
+        if (paint && frame && ui && ui->visuals)
+            PaintChoice(*ui->visuals, *frame, frame->font, 1.0f);
         return;
     }
 
@@ -1127,7 +1164,7 @@ void __fastcall GameRender(oCGame* game, void* edx) {
 int __cdecl DispatchInput(int);
 auto InputHook = Union::CreateHook(reinterpret_cast<void*>(0x007A5590), &DispatchInput, Union::HookType::Hook_Detours);
 int __cdecl DispatchInput(int key) {
-    if (finalShutdown) return InputHook(key);
+    if (finalShutdown || StatsMenuActive()) return InputHook(key);
     const int code = key & 0x7fff;
     auto* choice = manager ? manager->DlgChoice : nullptr;
     if (key == KEY_ESCAPE && (frame || pointerSession || !handoff.OwnsUI())
