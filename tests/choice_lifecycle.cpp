@@ -319,6 +319,7 @@ zCViewDialogChoice views[2];
 NativeLine lines[3];
 oCInfo options[3];
 int simulatedReserve=3;
+std::string simulatedCounter="GOLDMOB_01_AMOUNT";
 oCInfoManager infoManager;
 
 void Render() {
@@ -380,6 +381,23 @@ int main(int argc, char** argv) {
     set(goldScript[1],{66,194,1,68,0});
     set(goldScript[2],{244,93,0,94,210});
     set(goldScript[3],{145,250,1,82,207});
+    set(mines[1].script[0],{159,7,0,25,19});
+    set(mines[1].script[1],{10,19,0,74,9});
+    set(mines[1].script[2],{106,50,0,95,121});
+    set(mines[2].script[0],{197,245,0,211,17});
+    set(mines[2].script[1],{232,77,0,34,19});
+    set(mines[2].script[2],{136,22,0,70,89});
+    for (int i=1;i<=2;++i) {
+        const auto& mine=mines[i];
+        parser->symbols[mine.production]={zPAR_TYPE_INT,1,113-i,zPAR_FLAG_CONST,{}};
+        parser->ids[mine.instance]=100+i;
+        parser->ids[mine.script[1].symbol]=110+i;
+        for (std::size_t site=1;site<=mine.counters;++site) {
+            char name[24]{};
+            std::snprintf(name,sizeof(name),"%s_%02u_AMOUNT",mine.counterPrefix,static_cast<unsigned>(site));
+            parser->symbols[name]={zPAR_TYPE_INT,1,0,0,{}};
+        }
+    }
     parser->stack={data.data(),static_cast<int>(data.size())};
     parser->symbols["MOBSI_NONE"]={zPAR_TYPE_INT,1,0,zPAR_FLAG_CONST,{}};
     for (unsigned i=1;i<=53;++i) {
@@ -467,7 +485,7 @@ int main(int argc, char** argv) {
         else if (info==&options[1]) {
             if (simulatedReserve-- > 0) {
                 ++digs;
-                ++parser->symbols["GOLDMOB_01_AMOUNT"].value;
+                ++parser->symbols[simulatedCounter].value;
             } else {
                 parser->symbols["PLAYER_MOBSI_PRODUCTION"].value=0;
             }
@@ -600,12 +618,12 @@ int main(int argc, char** argv) {
     const int initial=digs;
     assert(frame->panel.miningTab.w > 0);
     ClickAt(frame->panel.miningTab);
-    assert(goldRun && handoff.State()==ChoiceHandoff::Phase::Pending);
+    assert(miningRun && handoff.State()==ChoiceHandoff::Phase::Pending);
     nativeManager.IsWaitingForSelection=0;
     nativeManager.IsWaitingForClose=1;
     InventoryMouse::MouseEvents::active->SignalActivation();
     PollChoice();
-    assert(goldRun && handoff.State()==ChoiceHandoff::Phase::Pending);
+    assert(miningRun && handoff.State()==ChoiceHandoff::Phase::Pending);
     const int texturesBefore = nativeTextures;
     const int textsBefore = nativeTexts;
     View().TimeClose = 0.050f;
@@ -632,7 +650,7 @@ int main(int argc, char** argv) {
         Tick();
         assert(!View().IsDone);
         nativeManager.IsWaitingForScript=0;
-        if (goldRun) {
+        if (miningRun) {
             nativeManager.IsWaitingForOpen=1;
             View().HasOpened=0;
             View().HasClosed=0;
@@ -646,11 +664,11 @@ int main(int argc, char** argv) {
         Tick();
     };
     finishCycle();
-    assert(goldRun && View().IsDone && digs==initial+1);
+    assert(miningRun && View().IsDone && digs==initial+1);
     finishCycle();
-    assert(goldRun && View().IsDone && digs==initial+2);
+    assert(miningRun && View().IsDone && digs==initial+2);
     finishCycle();
-    assert(!goldRun && !View().IsDone && digs==initial+2);
+    assert(!miningRun && !View().IsDone && digs==initial+2);
     nativeManager.IsWaitingForEnd=1;
     View().TimeClose=0.125f;
     const int depletedTextures=nativeTextures;
@@ -664,7 +682,7 @@ int main(int argc, char** argv) {
     OpenMine();
     ClickAt(frame->panel.miningTab);
     NativeExit();
-    assert(!goldRun);
+    assert(!miningRun);
     nativeManager.IsWaitingForClose=1;
     View().TimeClose=0.050f;
     const int restoredTextures = nativeTextures;
@@ -675,7 +693,7 @@ int main(int argc, char** argv) {
     ClickAt(frame->panel.miningTab);
     focus=false;
     PollChoice();
-    assert(!goldRun && !PointerActive());
+    assert(!miningRun && !PointerActive());
     focus=true;
     NativeExit();
 
@@ -683,7 +701,7 @@ int main(int argc, char** argv) {
     ClickAt(frame->panel.miningTab);
     now+=8001;
     Tick();
-    assert(!goldRun && !PointerActive());
+    assert(!miningRun && !PointerActive());
     NativeExit();
 
     // First gold frame includes the right tab before selectability or mob readiness.
@@ -706,7 +724,7 @@ int main(int argc, char** argv) {
     assert(drawnBoxes.size() > 5); // The tab is drawn with the scaled panel.
     assert(fullTab.Right() > fullPanel.x + fullPanel.w / 2);
     ClickAt(fullTab);
-    assert(nativeHandlers == firstGoldHandlers && !goldRun);
+    assert(nativeHandlers == firstGoldHandlers && !miningRun);
     View().TimeOpen=0.25f;
     Render();
     nativeManager.IsWaitingForOpen=0;
@@ -1247,11 +1265,75 @@ int main(int argc, char** argv) {
     startNpc();
     NativeExit();
 
+    // Distinct counters cover the first site and the reef end of each script table.
+    const auto stockMineRow=options[1];
+    const auto stockSpecial=options[0];
+    for (const int kind : {1,2}) {
+        const auto& mine=mines[kind];
+        const auto* labels=kind==1 ? "\xc4\xee\xe1\xfb\xe2\xe0\xf2\xfc\x20\xea\xf0\xe0\xf1\xed\xf3\xfe\x20\xf0\xf3\xe4\xf3\x2e" : "\xc4\xee\xe1\xfb\xe2\xe0\xf2\xfc\x20\xf0\xf3\xe1\xe8\xed\xfb\x2e";
+        const auto* special=kind==1 ? "\xc4\xee\xe1\xfb\xe2\xe0\xf2\xfc\x20\xea\xf0\xe0\xf1\xed\xf3\xfe\x20\xf0\xf3\xe4\xf3\x20\x28\xef\xf0\xe8\xec\xe5\xed\xe8\xf2\xfc\x20\xee\xf1\xea\xee\xeb\xee\xf7\xed\xfb\xe9\x20\xf3\xe4\xe0\xf0\x29\x2e" : "\xc4\xee\xe1\xfb\xe2\xe0\xf2\xfc\x20\xf0\xf3\xe1\xe8\xed\xfb\x20\x28\xef\xf0\xe8\xec\xe5\xed\xe8\xf2\xfc\x20\xee\xf1\xea\xee\xeb\xee\xf7\xed\xfb\xe9\x20\xf3\xe4\xe0\xf0\x29\x2e";
+        for (const auto site : {std::size_t{1},mine.counters}) {
+            OpenMine();
+            char counter[24]{};
+            std::snprintf(counter,sizeof(counter),"%s_%02u_AMOUNT",mine.counterPrefix,static_cast<unsigned>(site));
+            simulatedCounter=counter;
+            vein.onStateFuncName=zSTRING(mine.mobState);
+            parser->symbols["PLAYER_MOBSI_PRODUCTION"].value=113-kind;
+            options[0].pd.description=zSTRING(special);
+            options[1].pd.description=zSTRING(labels);
+            options[1].instance=100+kind;
+            options[1].pd.information=110+kind;
+            CollectOptions(&nativeManager,nullptr);
+            Tick(); Render();
+            assert(frame->interactive && frame->panel.miningTab.w>0 && CurrentMining(View())->profile==&mine);
+            const int before=digs;
+            View().Select(1);
+            simulatedReserve=1;
+            assert(DispatchInput(KEY_RETURN)==1);
+            complete();
+            assert(!miningRun && digs==before+1);
+            simulatedReserve=2;
+            Render();
+            ClickAt(frame->panel.miningTab);
+            assert(miningRun && miningRun->profile==&mine);
+            for (int step=0;step<3;++step) {
+                assert(View().IsDone && View().ChoiceSelected==1);
+                AcceptInfo(&nativeManager,&options[1]);
+                View().IsDone=0;
+                CollectOptions(&nativeManager,nullptr);
+                Tick();
+            }
+            assert(!miningRun && digs==before+3 && parser->symbols[simulatedCounter].value==3);
+            assert(parser->symbols["PLAYER_MOBSI_PRODUCTION"].value==0);
+            EndInfoSession(&nativeManager,nullptr);
+            options[0]=stockSpecial; options[1]=stockMineRow;
+            vein.onStateFuncName=zSTRING("GOLDHACKEN");
+            simulatedCounter="GOLDMOB_01_AMOUNT";
+        }
+    }
+    OpenMine();
+    vein.onStateFuncName=zSTRING("SALZHACKEN");
+    parser->symbols["MOBSI_SALZHACKEN"]={zPAR_TYPE_INT,1,105,zPAR_FLAG_CONST,{}};
+    parser->symbols["PLAYER_MOBSI_PRODUCTION"].value=105;
+    CollectOptions(&nativeManager,nullptr);
+    Render();
+    assert(frame->interactive && frame->panel.miningTab.w==0);
+    const int saltBefore=digs;
+    simulatedReserve=1;
+    simulatedCounter="SALZMOB_01_AMOUNT";
+    ClickAt(frame->panel.Row(1));
+    complete();
+    assert(!miningRun && digs==saltBefore+1 && parser->symbols[simulatedCounter].value==1);
+    Render();
+    NativeExit();
+    simulatedCounter="GOLDMOB_01_AMOUNT";
+    vein.onStateFuncName=zSTRING("GOLDHACKEN");
+
     OpenMine();
     ClickAt(frame->panel.miningTab);
     AcceptInfoHook.ptr=[](Manager*,oCInfo*){};
     AcceptInfo(&nativeManager,&options[1]);
-    assert(!goldRun && handoff.State()==ChoiceHandoff::Phase::NativeOnly);
+    assert(!miningRun && handoff.State()==ChoiceHandoff::Phase::NativeOnly);
     nativeManager.IsWaitingForOpen=1;
     View().HasOpened=0;
     View().TimeOpen=0.050f;

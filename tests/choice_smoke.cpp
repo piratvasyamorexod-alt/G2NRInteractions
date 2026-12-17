@@ -16,8 +16,8 @@ int main() {
     assert(ExitIndex(options, 3, "Leave") == 3);
     assert(ExitIndex(options, 2, "Leave") == -1);
     assert(ExitIndex({"Leave", "Leave"}, 1, "Leave") == -1);
-    assert(IsGoldMiningScript("Goldhacken") && IsGoldMiningScript("GOLDHACKEN"));
-    assert(!IsGoldMiningScript("ERZHACKEN") && !IsGoldMiningScript("GOLDHACKEN_EXTRA"));
+    assert(IsMiningScript("Goldhacken", "GOLDHACKEN") && IsMiningScript("GOLDHACKEN", "GOLDHACKEN"));
+    assert(!IsMiningScript("ERZHACKEN", "GOLDHACKEN") && !IsMiningScript("GOLDHACKEN_EXTRA", "GOLDHACKEN"));
     for (const int width : {480, 1920}) {
         const int height = width == 480 ? 360 : 1080;
         auto panel = BuildPanel(width, height, 16, options, 3, measure);

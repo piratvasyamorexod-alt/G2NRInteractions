@@ -90,8 +90,7 @@ struct Panel {
     }
 };
 
-inline bool IsGoldMiningScript(std::string_view input) {
-    constexpr std::string_view state = "GOLDHACKEN";
+inline bool IsMiningScript(std::string_view input, std::string_view state) {
     return input.size() == state.size() && std::equal(state.begin(), state.end(), input.begin(), [](char upper, char value) {
         if (value >= 'a' && value <= 'z') value -= 'a' - 'A';
         return upper == value;
