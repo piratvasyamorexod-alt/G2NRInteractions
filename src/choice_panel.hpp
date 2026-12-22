@@ -153,10 +153,21 @@ std::optional<SpeechLayout> FitSpeech(int width, int height, int fontHeight,
     return SpeechLayout{frameWidth, frameHeight, padding};
 }
 
+inline std::optional<int> RecipeListTop(int width, int height, int nativeBarWidth) {
+    if (width < 400 || width > 16384 || height < 300 || height > 16384
+        || nativeBarWidth <= 0 || nativeBarWidth > 8192) return std::nullopt;
+    const int baseVirtual = (180 * 8192 + width / 2) / width;
+    const int cardHeight = (200 * nativeBarWidth + baseVirtual / 2) / baseVirtual;
+    const int bottom = height / 2 + (height / 4) / 2 + (cardHeight + 1) / 2;
+    const int safe = bottom + std::clamp(height / 100, 8, 24) + 2;
+    if (safe >= height) return std::nullopt;
+    return safe;
+}
+
 template<class Measure>
 std::optional<Panel> BuildPanel(int width, int height, int fontHeight,
                                 const std::vector<std::string>& choices, int exit, Measure measure,
-                                int subtitleCeiling = 0, int miningTabTextWidth = 0) {
+                                int subtitleCeiling = 0, int miningTabTextWidth = 0, int previewTop = 0) {
     if (width < 400 || height < 300 || fontHeight < 6 || fontHeight > 64 || choices.empty()) return std::nullopt;
     Panel panel;
     panel.exit = exit;
@@ -191,7 +202,7 @@ std::optional<Panel> BuildPanel(int width, int height, int fontHeight,
     // Above the maximum hotbar footprint, with room for HUD and safe edges.
     int floor = height - (std::clamp(height / 18, 35, 72) + std::clamp(height / 60, 8, 28) + 32);
     if (subtitleCeiling > 0) floor = (std::min)(floor, subtitleCeiling);
-    const int usable = (std::min)(height / 3, floor - height / 2);
+    const int usable = (std::min)(height / 3, floor - (std::max)(height / 2, previewTop));
     const int tabHeight = miningTabTextWidth > 0 ? panel.rowHeight + 4 : 0;
     panel.capacity = (std::min)({static_cast<int>(panel.lines.size()), 9,
                                 (usable - 2 * panel.padding - tabHeight) / panel.rowHeight});

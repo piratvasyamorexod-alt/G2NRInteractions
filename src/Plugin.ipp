@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdio>
+#include <span>
 #include <memory>
 #include <utility>
 
@@ -72,6 +73,8 @@ struct Visuals {
     }
 };
 
+enum class ArcholosList { None, Recipe, Prayer };
+
 struct Frame {
     const zCViewDialogChoice* view{};
     const oCNpc* npc{};
@@ -83,7 +86,9 @@ struct Frame {
     zCFont* font{};
     Manager::zTInfoMgrMode mode{};
     int width{}, height{}, selected{};
-    int scrollDelta{}, subtitleCeiling{};
+    int scrollDelta{}, subtitleCeiling{}, previewTop{};
+    ArcholosList archolosList = ArcholosList::None;
+    std::optional<Point> previewPointer;
     unsigned long generation{};
     bool interactive = false;
     bool hidden = false;
@@ -130,9 +135,10 @@ const oCNpc* nativePlayer = nullptr;
 const oCMobInter* nativeMob = nullptr;
 std::optional<Point> lastPointer;
 struct SpeechOutput {
-    oCNpc* actor;
-    oCNpc* listener;
+    const oCNpc* interlocutor;
+    const oCWorld* world;
     const oCMsgConversation* message;
+    const void* subtitle;
     bool operator==(const SpeechOutput&) const = default;
 };
 std::optional<SpeechOutput> queuedSpeechSkip;
@@ -311,21 +317,23 @@ bool ArcholosRecipeInfo(int order) {
     return (order >= 10000 && order < 10900) || (order >= 20000 && order < 20200);
 }
 
-bool ArcholosCraftingInfosNeedNative() {
-    const auto* view = manager->DlgChoice;
-    // Do not infer the contents from the highlighted row, text language,
-    // station alone, or a stale/partial capture. Native if uncertain.
+bool HasVerifiedInfoBindings(const zCViewDialogChoice* view) {
+    // All rows must resolve to the current native generation and identities.
     if (!view || collector || boundView != view || boundInfoGeneration != choiceGeneration
-        || view->Choices <= 0 || view->ListTextLines.GetNumInList() != view->Choices
-        || bindings.size() != static_cast<std::size_t>(view->Choices)) return true;
-
+        || view->Choices <= 0 || view->Choices > 96 || view->ListTextLines.GetNumInList() != view->Choices
+        || bindings.size() != static_cast<std::size_t>(view->Choices)) return false;
     for (int i = 0; i < view->Choices; ++i) {
-        const auto& binding = bindings[i];
         const auto* line = view->ListTextLines[i];
-        if (!line || binding.row != i || binding.text != line->Text.ToChar()
-            || ArcholosRecipeInfo(binding.order)) return true;
+        if (!line || bindings[i].row != i || bindings[i].text != line->Text.ToChar()) return false;
     }
-    return false;
+    return true;
+}
+
+bool ArcholosCraftingInfosNeedNative() {
+    return !HasVerifiedInfoBindings(manager->DlgChoice)
+        || std::any_of(bindings.begin(), bindings.end(), [](const Binding& binding) {
+            return ArcholosRecipeInfo(binding.order);
+        });
 }
 
 bool ArcholosPlainCookingChoices(bool cooking, bool alchemy) {
@@ -345,6 +353,123 @@ bool ArcholosPlainCookingChoices(bool cooking, bool alchemy) {
         if (ScriptInt(instance, true) != -1) return false;
     }
     return true;
+}
+
+struct Fingerprint {
+    const char* symbol;
+    int offset, length;
+    std::uint32_t hash;
+};
+bool MatchesScript(const Fingerprint&);
+constexpr Fingerprint recipeScripts[]{
+    // Archolos v2.0.1 original EN: geometry, row-to-card update, and tab switching.
+    {"CRAFTINGVIEW_SHOW", 11052681, 325, 0x91343afdu},
+    {"BAR_GETINTERFACESCALING", 113188, 58, 0x18ae1104u},
+    {"CRAFTINGVIEW_UPDATE", 11088638, 2359, 0x548187dau},
+    {"CRAFTINGVIEW_TABSWITCHER", 11088336, 242, 0xa769a4b2u}
+};
+constexpr Fingerprint adanosPrayer{"PC_PRAY_ADANOS_PRAY_INFO", 2823489, 817, 0x28656c1fu};
+
+struct RecipeBack {
+    const char* instance;
+    int order;
+    Fingerprint action;
+};
+constexpr RecipeBack cookingBack[]{
+    {"PC_COOKINGMEAL_BACK", 1, {"PC_COOKINGMEAL_BACK_INFO", 2900888, 194, 0xf3057a0bu}}
+};
+constexpr RecipeBack scrollBack[]{
+    {"PC_SCROLL_WRITING_SCROLL_BACK", 1, {"PC_SCROLL_WRITING_SCROLL_BACK_INFO", 2781948, 12, 0x5c8af3cfu}}
+};
+constexpr RecipeBack alchemyBack[]{
+    {"PC_POTIONALCHEMY_REGENERATE_STOP", 1, {"PC_POTIONALCHEMY_REGENERATE_STOP_INFO", 2766500, 12, 0x56e40657u}},
+    {"PC_POTIONALCHEMY_TIMED_STOP", 1, {"PC_POTIONALCHEMY_TIMED_STOP_INFO", 2770915, 12, 0x56e40657u}},
+    {"PC_POTIONALCHEMY_SEED_STOP", 1, {"PC_POTIONALCHEMY_SEED_STOP_INFO", 2774272, 12, 0x56e40657u}},
+    {"PC_POTIONALCHEMY_OTHER_STOP", 1, {"PC_POTIONALCHEMY_OTHER_STOP_INFO", 2777744, 12, 0x56e40657u}}
+};
+constexpr RecipeBack smithBack[]{
+    {"PC_SMITHWEAPON_BASICBACK", 99, {"PC_SMITHWEAPON_BASICBACK_INFO", 2848050, 17, 0x149b35b6u}},
+    {"PC_SMITHWEAPON_SOLIDBACK", 99, {"PC_SMITHWEAPON_SOLIDBACK_INFO", 2848181, 17, 0x149b35b6u}},
+    {"PC_SMITHWEAPON_MASTERBACK", 99, {"PC_SMITHWEAPON_MASTERBACK_INFO", 2848312, 17, 0x149b35b6u}}
+};
+constexpr RecipeBack bowBack[]{
+    {"PC_BOWMAKING_BACK", 999, {"PC_BOWMAKING_BACK_INFO", 2864562, 12, 0x3028c3cau}}
+};
+
+struct RecipeStation {
+    const char *production, *category, *activeInfo, *activeRecipe;
+    int first, end, firstCategory, lastCategory;
+    Fingerprint amount;
+    std::span<const RecipeBack> back;
+};
+constexpr RecipeStation recipeStations[]{
+    {"MOBSI_COOKING", "COOKINGMEALS_MODE", "COOKINGMEALS_INFO", "COOKINGMEALS_INSTANCE",
+        10200, 10300, 1, 7, {"PC_COOKINGMEALS_AMOUNTCHOICES", 2901082, 233, 0xad3d5fa8u}, cookingBack},
+    {"MOBSI_SCROLL_WRITING", "SCROLLWRITING_MODE", "SCROLL_WRITING_INFO", "SCROLL_WRITING_INSTANCE",
+        10300, 10400, 1, 1, {"PC_SCROLL_WRITING_AMOUNTCHOICES", 2780935, 233, 0x848cf29cu}, scrollBack},
+    {"MOBSI_POTIONALCHEMY", "POTIONALCHEMYMODE", "POTIONALCHEMY_INFO", "POTIONALCHEMY_INSTANCE",
+        10100, 10200, 1, 9, {"PC_POTIONALCHEMY_AMOUNTCHOICES", 2765384, 290, 0x9c4b03c3u}, alchemyBack},
+    {"MOBSI_SMITHWEAPON", "SMITHWEAPON_MODE", "SMITHWEAPON_INFO", "SMITHWEAPON_INSTANCE",
+        10000, 10100, 1, 3, {"PC_SMITHWEAPON_AMOUNTCHOICES", 2844965, 228, 0x81a33ec5u}, smithBack},
+    {"MOBSI_BOWMAKING", "BOWMAKING_MODE", "BOWMAKING_INFO", "BOWMAKING_INSTANCE",
+        20000, 20200, 1, 3, {"PC_BOWMAKING_AMOUNTCHOICES", 2862378, 302, 0x0de57d22u}, bowBack}
+};
+
+bool MatchesArcholosRecipe(const RecipeStation& station) {
+    const auto category = ScriptInt(station.category, false);
+    if (!category || *category < station.firstCategory || *category > station.lastCategory) return false;
+    const auto recipeOrder = [&](int order) { return order >= station.first && order < station.end; };
+    if (manager->Mode == Manager::INFO_MGR_MODE_CHOICE) {
+        const auto recipe = ScriptInt(station.activeRecipe, true);
+        return manager->Info && recipeOrder(manager->Info->pd.nr)
+            && ScriptInt(station.activeInfo, true) == manager->Info->instance
+            && recipe && *recipe >= 0 && MatchesScript(station.amount);
+    }
+
+    if (!HasVerifiedInfoBindings(manager->DlgChoice)) return false;
+    int recipes = 0;
+    for (const auto& binding : bindings) {
+        if (recipeOrder(binding.order)) {
+            ++recipes;
+            continue;
+        }
+        if (std::none_of(station.back.begin(), station.back.end(), [&](const RecipeBack& back) {
+            return binding.order == back.order && ScriptInstance(binding.instance, back.instance)
+                && ScriptInstance(binding.action, back.action.symbol) && MatchesScript(back.action);
+        })) return false;
+    }
+    return recipes > 0;
+}
+
+ArcholosList ArcholosListOverlay() {
+    if (!ActiveChoiceSession() || manager->Npc != player || !player->GetInteractMob())
+        return ArcholosList::None;
+    const auto production = ScriptInt("PLAYER_MOBSI_PRODUCTION", false);
+    const auto mode = ScriptInt("CRAFTINGVIEW_DIALOGMODE", false);
+    if (!production || !mode || !HasCraftingViewScripts()) return ArcholosList::None;
+    if (*mode == 6 && manager->Mode == Manager::INFO_MGR_MODE_CHOICE && manager->Info
+        && ScriptInt("MOBSI_PRAY_ADANOS", true) == production
+        && ScriptInstance(manager->Info->instance, "PC_PRAY_ADANOS_PRAY")
+        && ScriptInstance(manager->Info->pd.information, adanosPrayer.symbol)
+        && ScriptInt("CRAFTINGVIEW_ISOPEN", true) == 0 && MatchesScript(adanosPrayer))
+        return ArcholosList::Prayer;
+    if (*mode != 0) return ArcholosList::None;
+    for (const auto& station : recipeStations) {
+        if (ScriptInt(station.production, true) != production || !MatchesArcholosRecipe(station)) continue;
+        for (const auto& script : recipeScripts)
+            if (!MatchesScript(script)) return ArcholosList::None;
+        return ArcholosList::Recipe;
+    }
+    return ArcholosList::None;
+}
+
+std::optional<int> RecipePanelTop() {
+    if (!screen || !ogame || !ogame->hpBar) return std::nullopt;
+    // The verified stock script's card centers at H/2 + (H/4)/2. Its height
+    // is round(200 * interfaceScale), with scale read from native HP bar width
+    // divided by round(180 pixels in X virtual units). Never dereference a
+    // Daedalus integer as a view pointer.
+    return RecipeListTop(screen->psizex, screen->psizey, ogame->hpBar->vsizex);
 }
 
 bool ArcholosPreviewOwnsList() {
@@ -403,6 +528,8 @@ bool GameOwnsDialogue() {
     // consumes the keyboard while typing. Do not send a simulated Enter there.
     if (ScriptInt("INFOMANAGERANSWERPOSSIBLE", false).value_or(0)
         || ScriptInt("INFOMANAGERANSWERMODE", false).value_or(0)) return true;
+
+    if (ArcholosListOverlay() != ArcholosList::None) return false;
 
     // CraftingView is a native overlay driven by the engine's highlighted row.
     // Its flag is declared const in Archolos but changed by the script show/hide.
@@ -605,12 +732,6 @@ std::string ExitDescriptor() {
     symbol->GetValue(text, 0);
     return text.ToChar();
 }
-
-struct Fingerprint {
-    const char* symbol;
-    int offset, length;
-    std::uint32_t hash;
-};
 
 constexpr Fingerprint endProduction{"B_ENDPRODUCTIONDIALOG", 1710213, 49, 0x95711dbau};
 constexpr std::array<Fingerprint, 4> goldScript{{
@@ -952,8 +1073,12 @@ void PaintChoice(Visuals& view, const Frame& current, zCFont* font, float scale)
 bool PrepareChoice(zCViewDialogChoice& view) {
     auto* nativeFont = view.ViewFont.Font;
     const int ceiling = SubtitleCeiling();
+    const auto mode = HasArcholosDialogueScripts() ? ArcholosListOverlay() : ArcholosList::None;
+    const auto recipeTop = mode == ArcholosList::Recipe ? RecipePanelTop() : std::optional<int>(0);
+    if (!recipeTop) return false;
     if (!frame || !SameSession(*frame, &view) || !SameChoices(*frame, view)
-        || frame->generation != choiceGeneration || frame->subtitleCeiling != ceiling) {
+        || frame->generation != choiceGeneration || frame->subtitleCeiling != ceiling
+        || frame->archolosList != mode || frame->previewTop != *recipeTop) {
         DropFrame();
         std::vector<std::string> choices;
         choices.reserve(view.Choices);
@@ -970,7 +1095,8 @@ bool PrepareChoice(zCViewDialogChoice& view) {
             };
             const auto mining = CurrentMining(view, false);
             const int tabWidth = mining ? measure(MiningLabel(mining->profile)) : 0;
-            auto panel = BuildPanel(screen->psizex, screen->psizey, chosen->GetFontY(), choices, exit, measure, ceiling, tabWidth);
+            auto panel = BuildPanel(screen->psizex, screen->psizey, chosen->GetFontY(), choices,
+                                    exit, measure, ceiling, tabWidth, *recipeTop);
             if (!panel && tabWidth)
                 panel = BuildPanel(screen->psizex, screen->psizey, chosen->GetFontY(), choices, exit, measure, ceiling);
             return panel;
@@ -989,7 +1115,9 @@ bool PrepareChoice(zCViewDialogChoice& view) {
         panel->Follow(view.ChoiceSelected);
         frame.emplace(Frame{&view, manager->Npc, player, player->GetInteractMob(), manager->Info,
                             ogame->GetGameWorld(), nativeFont, font, manager->Mode, screen->psizex, screen->psizey,
-                            view.ChoiceSelected, 0, ceiling, choiceGeneration, false, false,
+                            view.ChoiceSelected, 0, ceiling, *recipeTop, mode,
+                            mode == ArcholosList::Recipe && ui ? ui->mouse.Position() : std::nullopt,
+                            choiceGeneration, false, false,
                             std::move(choices), std::move(*panel)});
     }
     if (frame->selected != view.ChoiceSelected) {
@@ -1146,10 +1274,11 @@ void __fastcall AcceptSubchoice(Manager* self, oCInfoChoice* choice) {
 bool CurrentFrame(zCViewDialogChoice* choice) {
     return frame && frame->interactive && handoff.OwnsUI() && ChoiceContext(choice)
         && ReadyToChoose(*choice) && HasRows(*choice)
-        && SameSession(*frame, choice) && SameChoices(*frame, *choice) && frame->generation == choiceGeneration;
+        && SameSession(*frame, choice) && SameChoices(*frame, *choice) && frame->generation == choiceGeneration
+        && (frame->archolosList != ArcholosList::Recipe || RecipePanelTop() == frame->previewTop);
 }
 
-void SubmitChoice(zCViewDialogChoice& choice, int row);
+void SubmitChoice(zCViewDialogChoice& choice, int row, int confirm = KEY_RETURN);
 
 void AdvanceMining(zCViewDialogChoice& choice) {
     const auto mine = CurrentMining(choice);
@@ -1568,14 +1697,15 @@ void __fastcall GameRender(oCGame* game, void* edx) {
 
 std::optional<SpeechOutput> CurrentSpeechOutput() {
     if (!CanKeepPointer() || !RealNpcDialogue() || !gameMan
+        || player->GetTalkingWith() != manager->Npc
         || player->IsInGlobalCutscene() || manager->Npc->IsInGlobalCutscene()) return std::nullopt;
     auto* choice = manager->DlgChoice;
-    if (choice && HasRows(*choice) && ReadyToChoose(*choice)) return std::nullopt;
+    if (manager->IsWaitingForSelection && choice && HasRows(*choice)) return std::nullopt;
 
-    // GetTalkingWith() alone is neither a live line nor a reliable partner
-    // during all unvoiced/brief lines. Only accept one native active output,
-    // from either participant and directed to the other.
-    std::optional<SpeechOutput> current;
+    // The native cancel path knows how to stop output units on both actors.
+    // Do not mistake GetTalkingWithMessage's queue search for an exact mapping
+    // of the current output to its listener; ordinary OU targets may be null.
+    const oCMsgConversation* active = nullptr;
     for (auto* actor : {player, manager->Npc}) {
         auto* listener = actor == player ? manager->Npc : player;
         auto* events = actor->GetEM(FALSE);
@@ -1585,18 +1715,25 @@ std::optional<SpeechOutput> CurrentSpeechOutput() {
         for (int i = 0; i < count; ++i) {
             auto* event = events->GetEventMessage(i);
             auto* message = event ? zDYNAMIC_CAST<oCMsgConversation>(event) : nullptr;
-            if (!message) continue;
+            if (!message || message->IsDeleted() || !message->IsInUse()) continue;
             const auto subtype = message->GetSubType();
             if (subtype != oCMsgConversation::EV_OUTPUT && subtype != oCMsgConversation::EV_OUTPUTSVM
                 && subtype != oCMsgConversation::EV_OUTPUTSVM_OVERLAY) continue;
-            if (message->IsDeleted() || !message->IsInUse()) continue;
-            if (current || subtype == oCMsgConversation::EV_OUTPUTSVM_OVERLAY
-                || (message->target != listener && (message->target
-                    || actor->GetTalkingWithMessage(listener) != message))) return std::nullopt;
-            current = SpeechOutput{actor, listener, message};
+            if (subtype == oCMsgConversation::EV_OUTPUTSVM_OVERLAY
+                || (message->target && message->target != listener)) continue;
+            if (active) return std::nullopt;
+            active = message;
         }
     }
-    return current;
+    if (active) return SpeechOutput{manager->Npc, ogame->GetGameWorld(), active, nullptr};
+    // An ordinary voiced OU can be owned by the native cutscene player rather
+    // than an in-use oCMsgConversation. Accept actual conversation text while
+    // the same native partner is waiting, not an idle choice or ambient text.
+    auto* speech = ogame->array_view[oCGame::GAME_VIEW_CONVERSATION];
+    auto* line = speech && speech->owner == screen ? speech->textLines.GetNextInList() : nullptr;
+    if (line && line->GetData() && manager->IsWaitingForScript)
+        return SpeechOutput{manager->Npc, ogame->GetGameWorld(), nullptr, line->GetData()};
+    return std::nullopt;
 }
 
 bool CaptureRightPress() {
@@ -1607,14 +1744,10 @@ bool CaptureRightPress() {
     return queuedSpeechSkip.has_value();
 }
 
-void SkipSpeech(const SpeechOutput& output) {
-    // Keep the stock game manager path when its talking partner is correct.
-    // The verified emitter can stop its running output even when that
-    // convenience pointer is temporarily empty or points at a bystander.
-    if (player->GetTalkingWith() == manager->Npc)
-        gameMan->HandleEvent(MOUSE_BUTTONRIGHT);
-    else
-        output.actor->StopRunningOU();
+void SkipSpeech() {
+    // Stock CGameManager sends RMB (and Escape when a menu cannot open) to
+    // this same callback. No simulated Escape, queue edits or voice shortcuts.
+    gameMan->HandleCancelKey(MOUSE_BUTTONRIGHT);
 }
 
 int __cdecl DispatchInput(int);
@@ -1639,9 +1772,9 @@ int __cdecl DispatchInput(int key) {
     }
     if (key == MOUSE_BUTTONRIGHT && ui && ui->mouse.IsActive() && !ui->mouse.RightWasDeclined()) {
         if (nativeRightHandledThisPoll) return TRUE;
-        if (const auto speech = CurrentSpeechOutput()) {
+        if (CurrentSpeechOutput()) {
             nativeRightHandledThisPoll = true;
-            SkipSpeech(*speech);
+            SkipSpeech();
             return TRUE;
         }
     }
@@ -1657,7 +1790,7 @@ int __cdecl DispatchInput(int key) {
     return InputHook(key);
 }
 
-void SubmitChoice(zCViewDialogChoice& choice, int row) {
+void SubmitChoice(zCViewDialogChoice& choice, int row, int confirm) {
     choice.Select(row);
     if (choice.ChoiceSelected != row) {
         UseNativeUI("selection-refused");
@@ -1669,7 +1802,7 @@ void SubmitChoice(zCViewDialogChoice& choice, int row) {
     handoff.Begin(GetTickCount64(), miningRun ? 8000 : 1500);
     TraceChoice(miningRun ? "auto-submit" : "manual-submit", manager, row);
     SuspendChoiceInput();
-    const int handled = choice.HandleEvent(KEY_RETURN);
+    const int handled = choice.HandleEvent(confirm);
     if (miningRun && handled) miningRun->accepted = true;
     TraceChoice(miningRun ? "auto-return" : "manual-return", manager, handled);
     if (!handled && handoff.State() == ChoiceHandoff::Phase::Pending) UseNativeUI("native-rejected");
@@ -1691,7 +1824,17 @@ void ClickChoice(zCViewDialogChoice& choice, Point point) {
     if (!selected) return;
     if (frame->panel.close.Contains(point)
         && ExitIndex(frame->choices, manager->IndexBye, ExitDescriptor()) != *selected) return;
-    SubmitChoice(choice, *selected);
+    const int confirm = frame->archolosList == ArcholosList::None ? KEY_RETURN : MOUSE_BUTTONLEFT;
+    SubmitChoice(choice, *selected, confirm);
+}
+
+void SyncRecipeHover(zCViewDialogChoice& choice, std::optional<Point> point) {
+    if (frame->archolosList != ArcholosList::Recipe || !point || frame->previewPointer == point) return;
+    frame->previewPointer = point;
+    const auto row = frame->panel.Hit(*point);
+    // Select updates the native selected row (which CraftingView reads). It
+    // never confirms, creates an item, runs a callback or simulates a key.
+    if (row && *row >= 0 && *row < choice.Choices && *row != choice.ChoiceSelected) choice.Select(*row);
 }
 
 void RelaySpeechSkip() {
@@ -1706,7 +1849,7 @@ void RelaySpeechSkip() {
     // list or speaker. A native duplicate cannot replay an accepted press.
     if (!queued || current != queued) return;
     nativeRightHandledThisPoll = true;
-    SkipSpeech(*current);
+    SkipSpeech();
 }
 
 void __cdecl PollChoice();
@@ -1744,6 +1887,7 @@ void __cdecl PollChoice() {
         return;
     }
     if (!CurrentFrame(choice)) return;
+    if (!actions.click && !actions.wheelAt) SyncRecipeHover(*choice, ui->mouse.Position());
     // Resolve the click against the last painted frame, before applying wheel movement.
     if (actions.click) {
         ClickChoice(*choice, *actions.click);

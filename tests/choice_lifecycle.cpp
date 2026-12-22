@@ -203,7 +203,8 @@ struct zCViewDialogChoice : zCViewPrint {
     int GetEnableHandleEvent(){return !IsDone;}
     bool selectRefused=false, inputRefused=false;
     void Select(int index){assert(index>=0&&index<Choices);if(!selectRefused) ChoiceSelected=index;}
-    int HandleEvent(int key){if(key==KEY_RETURN){++nativeHandlers;if(inputRefused)return 0;IsDone=1;return 1;}return 0;}
+    int confirmedKey=0;
+    int HandleEvent(int key){if(key==KEY_RETURN || key==MOUSE_BUTTONLEFT){confirmedKey=key;++nativeHandlers;if(inputRefused)return 0;IsDone=1;return 1;}return 0;}
     void AddChoice(zSTRING&,int){}
 };
 void* activeMenu = nullptr;
@@ -295,7 +296,7 @@ struct oCInformationManager {
 struct CGameManager {
     int speechSkips=0;
     int linesRemaining=0;
-    int HandleEvent(int key) {
+    int HandleCancelKey(int key) {
         assert(key==MOUSE_BUTTONRIGHT && hero.GetTalkingWith()==&npc);
         if (linesRemaining<=0) return 0;
         if (--linesRemaining==0) hero.speech.running=npc.speech.running=false;
@@ -308,6 +309,8 @@ CGameManager* gameMan=&gameManager;
 struct oCGame{
     enum{GAME_VIEW_CONVERSATION,GAME_VIEW_AMBIENT,GAME_VIEW_CINEMA};
     zCView* array_view[3]{};
+    struct {int vsizex=1000;} healthBar;
+    decltype(healthBar)* hpBar=&healthBar;
     bool paused=false;
     bool IsOnPause(){return paused;}
     oCWorld* GetGameWorld(){return &world;}
@@ -1161,41 +1164,41 @@ int main(int argc, char** argv) {
     assert(gameMan->speechSkips==skipSpeech+2 && gameMan->linesRemaining==0 && nativeRight==skipRight+1);
     hero.talkingWith=nullptr;
 
-    // The engine partner can be null during either side's real output.
-    // The callback must skip only its unique verified emitter, never its
-    // listener or a second message which arrived between press and poll.
+    // Ordinary output with no usable GetTalkingWithMessage result still
+    // uses the same native CancelKey as Escape, whichever actor is speaking.
     nativeManager.DlgChoice=nullptr;
     nativeManager.IsWaitingForScript=1;
     nativeManager.IsWaitingForSelection=0;
+    hero.talkingWith=&npc;
+    const int nativeBeforeSpeakers=gameMan->speechSkips;
     for (auto* speaker : {&npc,&hero}) {
-        auto* listener=speaker==&npc ? &hero : &npc;
-        const int before= speaker->forceSkips;
-        const int other= listener->forceSkips;
-        speaker->speech.target=listener;
+        speaker->speech.target=nullptr;
         speaker->speech.running=true;
         speaker->events.messages={&speaker->speech};
+        gameMan->linesRemaining=1;
         speechMouse->InjectRight(cursor);
         speechMouse->ReleaseRight(); // Even if both edges arrive before the engine polls.
         PollHook.ptr=[](){assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE);};
         PollChoice();
         PollHook.ptr=[](){};
-        assert(speaker->forceSkips==before+1 && listener->forceSkips==other);
         assert(!speaker->speech.running);
     }
-    const int fallbackBefore=hero.forceSkips;
+    assert(gameMan->speechSkips==nativeBeforeSpeakers+2);
+    const int beforeUnowned=gameMan->speechSkips;
     hero.speech.running=true;
     hero.speech.target=&npc;
+    gameMan->linesRemaining=1;
     speechMouse->InjectRight({-1,-1},WM_RBUTTONDOWN,false);
     speechMouse->ReleaseRight(false);
     assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && nativeRight==skipRight+2);
     PollChoice(); // Click outside the client belongs to Windows/the native input path.
-    assert(hero.speech.running && hero.forceSkips==fallbackBefore);
+    assert(hero.speech.running && gameMan->speechSkips==beforeUnowned);
     npc.speech.running=true;
     npc.speech.target=&hero;
     speechMouse->InjectRight(cursor,WM_RBUTTONDOWN,false);
     speechMouse->ReleaseRight(false);
-    PollChoice(); // Don't guess between two live emitting actors.
-    assert(hero.speech.running && npc.speech.running && hero.forceSkips==fallbackBefore);
+    PollChoice(); // Ambiguous concurrent outputs stay native.
+    assert(hero.speech.running && npc.speech.running && gameMan->speechSkips==beforeUnowned);
     npc.speech.running=false;
 
     speechMouse->InjectRight(cursor);
@@ -1205,15 +1208,38 @@ int main(int argc, char** argv) {
     arrived.running=true;
     hero.events.messages={&arrived};
     PollChoice(); // One press is for one specific line, not the next in the queue.
-    assert(hero.forceSkips==fallbackBefore && arrived.running);
+    assert(gameMan->speechSkips==beforeUnowned && arrived.running);
     hero.events.messages={&hero.speech};
     hero.speech.deleted=true;
     speechMouse->InjectRight(cursor,WM_RBUTTONDOWN,false);
     speechMouse->ReleaseRight(false);
     PollChoice();
-    assert(hero.forceSkips==fallbackBefore);
+    assert(gameMan->speechSkips==beforeUnowned);
     hero.speech.deleted=false;
-    hero.speech.running=false;
+    hero.talkingWith=nullptr;
+    speechMouse->InjectRight(cursor,WM_RBUTTONDOWN,false);
+    speechMouse->ReleaseRight(false);
+    assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && nativeRight==skipRight+3);
+    PollChoice(); // Unknown partner stays native; no unsafe StopRunningOU shortcut.
+    assert(hero.speech.running && gameMan->speechSkips==beforeUnowned);
+    hero.talkingWith=&npc;
+    assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE);
+    assert(!hero.speech.running && gameMan->speechSkips==beforeUnowned+1);
+    assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && gameMan->speechSkips==beforeUnowned+1);
+    PollChoice();
+    zCView caption;
+    caption.owner=screen;
+    decltype(caption.textLines)::Line captionLine{80};
+    decltype(caption.textLines) captionNode{nullptr,&captionLine};
+    caption.textLines.next=&captionNode;
+    ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]=&caption;
+    gameMan->linesRemaining=1;
+    speechMouse->InjectRight(cursor);
+    speechMouse->ReleaseRight();
+    PollChoice(); // Stock voiced cutscene-player output may not expose an NPC queue event.
+    assert(gameMan->speechSkips==beforeUnowned+2);
+    ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]=nullptr;
+    hero.talkingWith=nullptr;
     assert(PointerActive() && !input.enabled);
     nativeManager.IsWaitingForScript=0;
     nativeManager.IsWaitingForSelection=1;
@@ -1577,6 +1603,121 @@ int main(int argc, char** argv) {
             Render(); // Rebuilt plain categories after Back: custom pointer is reacquired.
             assert(frame && frame->interactive && PointerActive());
         }
+
+        // Source-shaped bytecode fixture: zeroes and synthetic FNV suffixes,
+        // never the shipped game scripts. After Back, the layout stays scoped
+        // to the current native generation and to the actual station.
+        const auto previousStack=parser->stack;
+        std::vector<unsigned char> recipeCode(11100000);
+        const auto fingerprint = [&](const Fingerprint& f,std::array<unsigned char,5> bytes) {
+            std::copy(bytes.begin(),bytes.end(),recipeCode.begin()+f.offset+f.length-5);
+            parser->symbols[f.symbol]={zPAR_TYPE_FUNC,0,f.offset,zPAR_FLAG_CONST,{}};
+        };
+        parser->stack={recipeCode.data(),static_cast<int>(recipeCode.size())};
+        fingerprint(recipeScripts[0],{0,187,114,26,143});
+fingerprint(recipeScripts[1],{0,68,13,18,60});
+fingerprint(recipeScripts[2],{0,53,52,131,113});
+fingerprint(recipeScripts[3],{1,195,83,83,71});
+        fingerprint(cookingBack[0].action,{0,71,236,85,128});
+        fingerprint(scrollBack[0].action,{0,144,109,138,209});
+        fingerprint(recipeStations[0].amount,{0,133,163,54,251});
+        fingerprint(adanosPrayer,{0,103,88,179,76});
+        nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
+        nativeManager.Info=nullptr;
+        var("CRAFTINGVIEW_DIALOGMODE",0);
+        const auto savedOptions=std::array{options[0],options[1],options[2]};
+        for (const int which : {0,1}) {
+            const auto& station=recipeStations[which];
+            const auto& back=station.back.front();
+            var("PLAYER_MOBSI_PRODUCTION",which==0 ? 44 : 25);
+            var(station.category,1);
+            parser->ids[back.instance]=10102+which;
+            parser->ids[back.action.symbol]=10200+which;
+            options[0].instance=10102+which;
+            options[0].pd.information=10200+which;
+            options[0].pd.nr=back.order;
+            options[1].pd.nr=station.first;
+            options[2].pd.nr=station.first+1;
+            var("CRAFTINGVIEW_ISOPEN",0,true); // Back row still reserves the same space.
+            CollectOptions(&nativeManager,nullptr);
+            View().Select(0);
+            Render();
+            assert(frame && frame->interactive && frame->archolosList==ArcholosList::Recipe);
+            assert(frame->panel.frame.y>=*RecipePanelTop());
+            const int count=nativeHandlers;
+            const auto recipe=frame->panel.Row(1);
+            cursor={recipe.x+5,recipe.y+2};
+            PollChoice();
+            assert(View().ChoiceSelected==1 && nativeHandlers==count);
+            var("CRAFTINGVIEW_ISOPEN",1,true); // Native card must not reclaim the list when it becomes visible.
+            Render();
+            assert(frame && frame->interactive);
+            assert(DispatchInput(KEY_UP)==FALSE && View().ChoiceSelected==0);
+            PollChoice(); // Stationary mouse does not override native keyboard selection.
+            assert(View().ChoiceSelected==0 && nativeHandlers==count);
+            ClickAt(recipe);
+            assert(View().ChoiceSelected==1 && nativeHandlers==count+1 && View().confirmedKey==MOUSE_BUTTONLEFT);
+            ResetHandoff();
+            View().IsDone=0;
+            var("CRAFTINGVIEW_ISOPEN",0,true);
+            var(station.category,0);
+        }
+        // Amount dialog remains backed by the same native card and commands.
+        var("PLAYER_MOBSI_PRODUCTION",44);
+        var("COOKINGMEALS_MODE",1);
+        var("COOKINGMEALS_INFO",701,true);
+        var("COOKINGMEALS_INSTANCE",702,true);
+        nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;
+        nativeManager.Info=&preview;
+        preview.instance=701;
+        preview.pd.nr=10207;
+        Render();
+        assert(frame && frame->archolosList==ArcholosList::Recipe);
+        const auto expectedTop=RecipePanelTop();
+        const int beforeW=screen->psizex,beforeH=screen->psizey;
+        for (const auto& [width,height] : {std::pair{1476,983},std::pair{1280,720},std::pair{2560,1440}}) {
+            screen->psizex=width;
+            screen->psizey=height;
+            Render();
+            assert(frame && frame->panel.frame.y>=*RecipePanelTop());
+        }
+        screen->psizex=640; screen->psizey=360;
+        Render(); // No safe vertical fit under an oversized stock card.
+        assert(!frame && !PointerActive());
+        screen->psizex=beforeW; screen->psizey=beforeH;
+        Render();
+        assert(frame && frame->previewTop==expectedTop);
+        // An unknown recipe card script must leave the entire screen native.
+        recipeCode[recipeScripts[0].offset]^=1;
+        checkNative();
+        recipeCode[recipeScripts[0].offset]^=1;
+        var("COOKINGMEALS_MODE",0);
+        var("COOKINGMEALS_INSTANCE",-1,true);
+        var("MOBSI_PRAY_ADANOS",43,true);
+        var("PLAYER_MOBSI_PRODUCTION",43);
+        var("CRAFTINGVIEW_DIALOGMODE",6);
+        parser->ids["PC_PRAY_ADANOS_PRAY"]=703;
+        parser->ids[adanosPrayer.symbol]=704;
+        preview.instance=703;
+        preview.pd.information=704;
+        preview.pd.nr=0;
+        Render();
+        assert(frame && frame->interactive && frame->archolosList==ArcholosList::Prayer);
+        const int prayerBefore=nativeHandlers;
+        ClickAt(frame->panel.Row(1));
+        assert(nativeHandlers==prayerBefore+1 && View().confirmedKey==MOUSE_BUTTONLEFT);
+        View().IsDone=0;
+        ResetHandoff();
+        preview.instance=705;
+        checkNative(); // Vow/armour/mage quest: not the plain prayer menu.
+        nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
+        nativeManager.Info=nullptr;
+        std::copy(savedOptions.begin(),savedOptions.end(),options);
+        parser->stack=previousStack;
+        var("CRAFTINGVIEW_DIALOGMODE",0);
+        var("PLAYER_MOBSI_PRODUCTION",44);
+        CollectOptions(&nativeManager,nullptr);
+        Render();
         var("PLAYER_MOBSI_PRODUCTION",44);
         bindings.pop_back();
         checkNative(); // Unpaired row: leave control with native.
