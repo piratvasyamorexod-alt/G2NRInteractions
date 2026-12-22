@@ -412,27 +412,30 @@ constexpr RecipeBack bowBack[]{
 
 struct RecipeStation {
     const char *production, *category, *activeInfo, *activeRecipe, *table;
+    // Scroll writing stores its live category in a const-flagged script int.
+    // The other four verified stations use writable, non-const symbols.
+    bool categoryConst;
     int tableSize, first, end, firstCategory, lastCategory, cardMode;
     RecipeFingerprint amount;
     std::span<const RecipeBack> back;
 };
 constexpr RecipeStation recipeStations[]{
     {"MOBSI_COOKING", "COOKINGMEALS_MODE", "COOKINGMEALS_INFO", "COOKINGMEALS_INSTANCE", "MEALRECIPEINSTANCE",
-        63, 10200, 10300, 1, 7, 1, {{"PC_COOKINGMEALS_AMOUNTCHOICES", 2901082, 233, 0xad3d5fa8u}, 0x9419dfe9u, 0}, cookingBack},
+        false, 63, 10200, 10300, 1, 7, 1, {{"PC_COOKINGMEALS_AMOUNTCHOICES", 2901082, 233, 0xad3d5fa8u}, 0x9419dfe9u, 0}, cookingBack},
     {"MOBSI_SCROLL_WRITING", "SCROLLWRITING_MODE", "SCROLL_WRITING_INFO", "SCROLL_WRITING_INSTANCE", "SCROLLRECIPEINSTANCE",
-        48, 10300, 10400, 1, 1, 1, {{"PC_SCROLL_WRITING_AMOUNTCHOICES", 2780935, 233, 0x848cf29cu}, 0x27a72001u, 0}, scrollBack},
+        true, 48, 10300, 10400, 1, 1, 1, {{"PC_SCROLL_WRITING_AMOUNTCHOICES", 2780935, 233, 0x848cf29cu}, 0x27a72001u, 0}, scrollBack},
     {"MOBSI_POTIONALCHEMY", "POTIONALCHEMYMODE", "POTIONALCHEMY_INFO", "POTIONALCHEMY_INSTANCE", "POTIONRECIPEINSTANCE",
-        71, 10100, 10200, 1, 9, 1, {{"PC_POTIONALCHEMY_AMOUNTCHOICES", 2765384, 290, 0x9c4b03c3u}, 0x1124e92au, 0}, alchemyBack},
+        false, 71, 10100, 10200, 1, 9, 1, {{"PC_POTIONALCHEMY_AMOUNTCHOICES", 2765384, 290, 0x9c4b03c3u}, 0x1124e92au, 0}, alchemyBack},
     {"MOBSI_SMITHWEAPON", "SMITHWEAPON_MODE", "SMITHWEAPON_INFO", "SMITHWEAPON_INSTANCE", "WEAPONRECIPEINSTANCE",
-        106, 10000, 10100, 1, 3, 0, {{"PC_SMITHWEAPON_AMOUNTCHOICES", 2844965, 228, 0x81a33ec5u}, 0x85998719u, 0}, smithBack},
+        false, 106, 10000, 10100, 1, 3, 0, {{"PC_SMITHWEAPON_AMOUNTCHOICES", 2844965, 228, 0x81a33ec5u}, 0x85998719u, 0}, smithBack},
     {"MOBSI_BOWMAKING", "BOWMAKING_MODE", "BOWMAKING_INFO", "BOWMAKING_INSTANCE", "WEAPONRECIPEINSTANCE",
-        106, 20000, 20200, 1, 3, 0, {{"PC_BOWMAKING_AMOUNTCHOICES", 2862378, 302, 0x0de57d22u}, 0xba9034d6u, 0}, bowBack}
+        false, 106, 20000, 20200, 1, 3, 0, {{"PC_BOWMAKING_AMOUNTCHOICES", 2862378, 302, 0x0de57d22u}, 0xba9034d6u, 0}, bowBack}
 };
 
 bool ReadyToChoose(zCViewDialogChoice&);
 
 enum class RecipeReason { Capture, LiveCard, Retained, Shape, Fingerprint, ConflictingRows,
-                          CardClosed, CardStale, CardMode, CardType, Amount, Layout, NotReady };
+                          CardClosed, CardStale, CardMode, CardType, Amount, Layout, NotReady, CategoryType };
 
 void ReportRecipe(RecipeReason reason, int production, int category, int dialogMode) {
     // Limit each reason to one line per native list generation. The shared
@@ -444,7 +447,7 @@ void ReportRecipe(RecipeReason reason, int production, int category, int dialogM
     if (seen & bit) return;
     seen |= bit;
     constexpr const char* names[]{"captured", "live-card", "retained", "shape", "fingerprint", "conflicting-rows",
-        "card-closed", "card-stale", "card-mode", "card-type", "amount-unverified", "layout", "not-ready"};
+        "card-closed", "card-stale", "card-mode", "card-type", "amount-unverified", "layout", "not-ready", "category-type"};
     const auto* view = manager->DlgChoice;
     TraceRecipe(names[static_cast<unsigned>(reason)], manager, production, category, dialogMode,
         static_cast<int>(bindings.size()), view ? view->Choices : -1,
@@ -603,10 +606,14 @@ ArcholosList ArcholosListOverlay() {
     }
     for (const auto& station : recipeStations) {
         if (ScriptInt(station.production, true) != production) continue;
-        const auto category = ScriptInt(station.category, false);
+        const auto category = ScriptInt(station.category, station.categoryConst);
+        if (!category) {
+            ReportRecipe(RecipeReason::CategoryType, *production, -1, *mode);
+            break;
+        }
         const bool settings = &station == &recipeStations[0] && *mode == 3 && category == 8
             && manager->Mode == Manager::INFO_MGR_MODE_INFO;
-        if (settings || (*mode == 0 && category && *category >= station.firstCategory && *category <= station.lastCategory))
+        if (settings || (*mode == 0 && *category >= station.firstCategory && *category <= station.lastCategory))
             return MatchesArcholosRecipe(station, *production, *category, *mode, settings)
                 ? ArcholosList::Recipe : ArcholosList::None;
         break;
@@ -619,7 +626,7 @@ void ReportRecipeLayout() {
     for (const auto& station : recipeStations) {
         const auto production = ScriptInt(station.production, true);
         if (production && production == ScriptInt("PLAYER_MOBSI_PRODUCTION", false)) {
-            ReportRecipe(RecipeReason::Layout, *production, ScriptInt(station.category, false).value_or(-1),
+            ReportRecipe(RecipeReason::Layout, *production, ScriptInt(station.category, station.categoryConst).value_or(-1),
                 ScriptInt("CRAFTINGVIEW_DIALOGMODE", false).value_or(-1));
             return;
         }

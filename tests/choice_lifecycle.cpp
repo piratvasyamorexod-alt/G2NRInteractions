@@ -1673,6 +1673,7 @@ int main(int argc, char** argv) {
         updateLoop(0,true); // Normalized by native CraftingView before the user enters the list.
         fingerprint(cookingBack[0].action,{0,71,236,85,128});
         fingerprint(scrollBack[0].action,{0,144,109,138,209});
+        fingerprint(recipeStations[1].amount,{2,94,74,7,230});
         fingerprint(recipeStations[0].amount,{0,133,163,54,251});
         fingerprint(adanosPrayer,{0,103,88,179,76});
         nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
@@ -1683,20 +1684,29 @@ int main(int argc, char** argv) {
             const auto& station=recipeStations[which];
             const auto& back=station.back.front();
             var("PLAYER_MOBSI_PRODUCTION",which==0 ? 44 : 25);
-            var(station.category,1);
+            var(station.category,1,which==1); // Actual DAT flags: only SCROLLWRITING_MODE is const.
             parser->ids[back.instance]=10102+which;
             parser->ids[back.action.symbol]=10200+which;
             options[0].instance=10102+which;
             options[0].pd.information=10200+which;
             options[0].pd.nr=back.order;
-            options[1].pd.nr=station.first;
-            options[2].pd.nr=station.first+1;
+            options[1].pd.nr=which==0 ? station.first : 10302; // Real Heal Light Wounds row.
+            options[2].pd.nr=which==0 ? station.first+1 : 10303;
             var("CRAFTINGVIEW_ISOPEN",0,true); // Back row still reserves the same space.
             CollectOptions(&nativeManager,nullptr);
             View().Select(0);
             Render();
             assert(frame && frame->interactive && frame->archolosList==ArcholosList::Recipe);
             assert(frame->panel.frame.y>=*RecipePanelTop());
+            var(station.category,1,which!=1);
+            checkNative(); // Foreign category flags must not be accepted.
+            if (which==1) {
+                var(station.category,2,true);
+                checkNative(); // No other scroll category is supported.
+            }
+            var(station.category,1,which==1);
+            Render();
+            assert(frame && frame->interactive && frame->archolosList==ArcholosList::Recipe);
             const int count=nativeHandlers;
             const auto recipe=frame->panel.Row(1);
             cursor={recipe.x+5,recipe.y+2};
@@ -1713,7 +1723,45 @@ int main(int argc, char** argv) {
             ResetHandoff();
             View().IsDone=0;
             var("CRAFTINGVIEW_ISOPEN",0,true);
-            var(station.category,0);
+            if (which==1) {
+                // Incomplete C_INFO capture is still verified by the native
+                // Heal Light Wounds card and SCROLLRECIPEINSTANCE[2].
+                const auto* name="RECIPE_ITSC_LIGHTHEAL";
+                parser->ids[name]=67778;
+                parser->ids["C_RECIPE"]=57990;
+                parser->symbols[name]={zPAR_TYPE_INSTANCE,0,0,zPAR_FLAG_CONST,{}, {},57990};
+                parser->symbols["SCROLLRECIPEINSTANCE"]={zPAR_TYPE_INT,48,0,0,{},std::vector<int>(48)};
+                parser->symbols["SCROLLRECIPEINSTANCE"].ints[2]=67778;
+                CollectOptions(&nativeManager,nullptr);
+                View().Select(1);
+                bindings.clear();
+                var("CRAFTINGVIEW_ISOPEN",1,true);
+                var("CRAFTINGVIEW_DLG",0x456789,true);
+                var("CRAFTINGVIEWLASTCHOICE",1,true);
+                var("CV_CURRENTMODE",1,true);
+                var("CV_CURRENTITEM",67778,true);
+                Render();
+                assert(frame && frame->interactive && recipeProof && frame->archolosList==ArcholosList::Recipe);
+                // The native recipe's amount screen uses the selected typed
+                // C_INFO and the original table's recipe identity.
+                nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;
+                nativeManager.Info=&preview;
+                preview.instance=79601; preview.pd.nr=10302;
+                var("SCROLL_WRITING_INFO",79601,true);
+                var("SCROLL_WRITING_INSTANCE",67778,true);
+                Render();
+                assert(frame && frame->archolosList==ArcholosList::Recipe);
+                var("SCROLL_WRITING_INFO",79602,true);
+                checkNative(); // Wrong quantity owner remains native.
+                nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
+                nativeManager.Info=nullptr;
+                var("SCROLL_WRITING_INFO",-1,true);
+                var("SCROLL_WRITING_INSTANCE",-1,true);
+                var("CRAFTINGVIEW_ISOPEN",0,true);
+                var("CRAFTINGVIEW_DLG",0,true);
+            }
+            var(station.category,0,which==1);
+            assert(ArcholosListOverlay()==ArcholosList::None);
         }
 
         // Actual route: PC_COOKMEAL_INFO ('Prepare a meal') offers PC_COOKMEAL_ALL;
