@@ -361,62 +361,72 @@ struct Fingerprint {
     std::uint32_t hash;
 };
 bool MatchesScript(const Fingerprint&);
-constexpr Fingerprint recipeScripts[]{
-    // Archolos v2.0.1 original EN: geometry, row-to-card update, and tab switching.
-    {"CRAFTINGVIEW_SHOW", 11052681, 325, 0x91343afdu},
-    {"BAR_GETINTERFACESCALING", 113188, 58, 0x18ae1104u},
-    {"CRAFTINGVIEW_UPDATE", 11088638, 2359, 0x548187dau},
-    {"CRAFTINGVIEW_TABSWITCHER", 11088336, 242, 0xa769a4b2u}
+struct RecipeFingerprint : Fingerprint {
+    // alternate == 0 means the audited second build has the same body.
+    std::uint32_t alternate;
+    int parameters;
+    bool ikarusWhile = false;
+};
+constexpr unsigned recipeOriginal = 1u, recipeAlternate = 2u, recipeEither = recipeOriginal | recipeAlternate;
+unsigned MatchRecipeScript(const RecipeFingerprint&, unsigned variants);
+
+constexpr RecipeFingerprint recipeScripts[]{
+    // Archolos 2.0.1 stock EN/PL and text-only RU, and the audited RU
+    // compilation that relocates code by +15 after a water animation change.
+    {{"CRAFTINGVIEW_SHOW", 11052681, 325, 0x91343afdu}, 0x29c2aa6cu, 3},
+    {{"BAR_GETINTERFACESCALING", 113188, 58, 0x18ae1104u}, 0, 0},
+    {{"CRAFTINGVIEW_UPDATE", 11088638, 2359, 0x548187dau}, 0x14de2fa4u, 0, true},
+    {{"CRAFTINGVIEW_TABSWITCHER", 11088336, 242, 0xa769a4b2u}, 0x64d4647eu, 1}
 };
 constexpr Fingerprint adanosPrayer{"PC_PRAY_ADANOS_PRAY_INFO", 2823489, 817, 0x28656c1fu};
 
 struct RecipeBack {
     const char* instance;
     int order;
-    Fingerprint action;
+    RecipeFingerprint action;
 };
 constexpr RecipeBack cookingBack[]{
-    {"PC_COOKINGMEAL_BACK", 1, {"PC_COOKINGMEAL_BACK_INFO", 2900888, 194, 0xf3057a0bu}}
+    {"PC_COOKINGMEAL_BACK", 1, {{"PC_COOKINGMEAL_BACK_INFO", 2900888, 194, 0xf3057a0bu}, 0, 0}}
 };
 constexpr RecipeBack cookingPrefsBack[]{
-    {"PC_COOKINGPREFS_MEAL_BACK", 199, {"PC_COOKINGPREFS_MEAL_BACK_INFO", 2879048, 23, 0x17f56c03u}}
+    {"PC_COOKINGPREFS_MEAL_BACK", 199, {{"PC_COOKINGPREFS_MEAL_BACK_INFO", 2879048, 23, 0x17f56c03u}, 0, 0}}
 };
-constexpr Fingerprint cookingPrefsEntry{"PC_COOKINGPREFS_MEAL_INFO", 2879025, 23, 0x4d0d629au};
+constexpr RecipeFingerprint cookingPrefsEntry{{"PC_COOKINGPREFS_MEAL_INFO", 2879025, 23, 0x4d0d629au}, 0, 0};
 constexpr RecipeBack scrollBack[]{
-    {"PC_SCROLL_WRITING_SCROLL_BACK", 1, {"PC_SCROLL_WRITING_SCROLL_BACK_INFO", 2781948, 12, 0x5c8af3cfu}}
+    {"PC_SCROLL_WRITING_SCROLL_BACK", 1, {{"PC_SCROLL_WRITING_SCROLL_BACK_INFO", 2781948, 12, 0x5c8af3cfu}, 0, 0}}
 };
 constexpr RecipeBack alchemyBack[]{
-    {"PC_POTIONALCHEMY_REGENERATE_STOP", 1, {"PC_POTIONALCHEMY_REGENERATE_STOP_INFO", 2766500, 12, 0x56e40657u}},
-    {"PC_POTIONALCHEMY_TIMED_STOP", 1, {"PC_POTIONALCHEMY_TIMED_STOP_INFO", 2770915, 12, 0x56e40657u}},
-    {"PC_POTIONALCHEMY_SEED_STOP", 1, {"PC_POTIONALCHEMY_SEED_STOP_INFO", 2774272, 12, 0x56e40657u}},
-    {"PC_POTIONALCHEMY_OTHER_STOP", 1, {"PC_POTIONALCHEMY_OTHER_STOP_INFO", 2777744, 12, 0x56e40657u}}
+    {"PC_POTIONALCHEMY_REGENERATE_STOP", 1, {{"PC_POTIONALCHEMY_REGENERATE_STOP_INFO", 2766500, 12, 0x56e40657u}, 0, 0}},
+    {"PC_POTIONALCHEMY_TIMED_STOP", 1, {{"PC_POTIONALCHEMY_TIMED_STOP_INFO", 2770915, 12, 0x56e40657u}, 0, 0}},
+    {"PC_POTIONALCHEMY_SEED_STOP", 1, {{"PC_POTIONALCHEMY_SEED_STOP_INFO", 2774272, 12, 0x56e40657u}, 0, 0}},
+    {"PC_POTIONALCHEMY_OTHER_STOP", 1, {{"PC_POTIONALCHEMY_OTHER_STOP_INFO", 2777744, 12, 0x56e40657u}, 0, 0}}
 };
 constexpr RecipeBack smithBack[]{
-    {"PC_SMITHWEAPON_BASICBACK", 99, {"PC_SMITHWEAPON_BASICBACK_INFO", 2848050, 17, 0x149b35b6u}},
-    {"PC_SMITHWEAPON_SOLIDBACK", 99, {"PC_SMITHWEAPON_SOLIDBACK_INFO", 2848181, 17, 0x149b35b6u}},
-    {"PC_SMITHWEAPON_MASTERBACK", 99, {"PC_SMITHWEAPON_MASTERBACK_INFO", 2848312, 17, 0x149b35b6u}}
+    {"PC_SMITHWEAPON_BASICBACK", 99, {{"PC_SMITHWEAPON_BASICBACK_INFO", 2848050, 17, 0x149b35b6u}, 0x9cc1b669u, 0}},
+    {"PC_SMITHWEAPON_SOLIDBACK", 99, {{"PC_SMITHWEAPON_SOLIDBACK_INFO", 2848181, 17, 0x149b35b6u}, 0x9cc1b669u, 0}},
+    {"PC_SMITHWEAPON_MASTERBACK", 99, {{"PC_SMITHWEAPON_MASTERBACK_INFO", 2848312, 17, 0x149b35b6u}, 0x9cc1b669u, 0}}
 };
 constexpr RecipeBack bowBack[]{
-    {"PC_BOWMAKING_BACK", 999, {"PC_BOWMAKING_BACK_INFO", 2864562, 12, 0x3028c3cau}}
+    {"PC_BOWMAKING_BACK", 999, {{"PC_BOWMAKING_BACK_INFO", 2864562, 12, 0x3028c3cau}, 0, 0}}
 };
 
 struct RecipeStation {
     const char *production, *category, *activeInfo, *activeRecipe, *table;
     int tableSize, first, end, firstCategory, lastCategory, cardMode;
-    Fingerprint amount;
+    RecipeFingerprint amount;
     std::span<const RecipeBack> back;
 };
 constexpr RecipeStation recipeStations[]{
     {"MOBSI_COOKING", "COOKINGMEALS_MODE", "COOKINGMEALS_INFO", "COOKINGMEALS_INSTANCE", "MEALRECIPEINSTANCE",
-        63, 10200, 10300, 1, 7, 1, {"PC_COOKINGMEALS_AMOUNTCHOICES", 2901082, 233, 0xad3d5fa8u}, cookingBack},
+        63, 10200, 10300, 1, 7, 1, {{"PC_COOKINGMEALS_AMOUNTCHOICES", 2901082, 233, 0xad3d5fa8u}, 0x9419dfe9u, 0}, cookingBack},
     {"MOBSI_SCROLL_WRITING", "SCROLLWRITING_MODE", "SCROLL_WRITING_INFO", "SCROLL_WRITING_INSTANCE", "SCROLLRECIPEINSTANCE",
-        48, 10300, 10400, 1, 1, 1, {"PC_SCROLL_WRITING_AMOUNTCHOICES", 2780935, 233, 0x848cf29cu}, scrollBack},
+        48, 10300, 10400, 1, 1, 1, {{"PC_SCROLL_WRITING_AMOUNTCHOICES", 2780935, 233, 0x848cf29cu}, 0x27a72001u, 0}, scrollBack},
     {"MOBSI_POTIONALCHEMY", "POTIONALCHEMYMODE", "POTIONALCHEMY_INFO", "POTIONALCHEMY_INSTANCE", "POTIONRECIPEINSTANCE",
-        71, 10100, 10200, 1, 9, 1, {"PC_POTIONALCHEMY_AMOUNTCHOICES", 2765384, 290, 0x9c4b03c3u}, alchemyBack},
+        71, 10100, 10200, 1, 9, 1, {{"PC_POTIONALCHEMY_AMOUNTCHOICES", 2765384, 290, 0x9c4b03c3u}, 0x1124e92au, 0}, alchemyBack},
     {"MOBSI_SMITHWEAPON", "SMITHWEAPON_MODE", "SMITHWEAPON_INFO", "SMITHWEAPON_INSTANCE", "WEAPONRECIPEINSTANCE",
-        106, 10000, 10100, 1, 3, 0, {"PC_SMITHWEAPON_AMOUNTCHOICES", 2844965, 228, 0x81a33ec5u}, smithBack},
+        106, 10000, 10100, 1, 3, 0, {{"PC_SMITHWEAPON_AMOUNTCHOICES", 2844965, 228, 0x81a33ec5u}, 0x85998719u, 0}, smithBack},
     {"MOBSI_BOWMAKING", "BOWMAKING_MODE", "BOWMAKING_INFO", "BOWMAKING_INSTANCE", "WEAPONRECIPEINSTANCE",
-        106, 20000, 20200, 1, 3, 0, {"PC_BOWMAKING_AMOUNTCHOICES", 2862378, 302, 0x0de57d22u}, bowBack}
+        106, 20000, 20200, 1, 3, 0, {{"PC_BOWMAKING_AMOUNTCHOICES", 2862378, 302, 0x0de57d22u}, 0xba9034d6u, 0}, bowBack}
 };
 
 bool ReadyToChoose(zCViewDialogChoice&);
@@ -495,7 +505,8 @@ bool StockRecipeInstance(const RecipeStation& station, int id) {
 
 enum class RecipeCapture { Missing, Complete, Conflict };
 
-RecipeCapture InspectRecipeBindings(const RecipeStation& station, const zCViewDialogChoice& view, bool settings) {
+RecipeCapture InspectRecipeBindings(const RecipeStation& station, const zCViewDialogChoice& view, bool settings,
+                                    unsigned variants) {
     if (boundView != &view || boundInfoGeneration != choiceGeneration) return RecipeCapture::Missing;
     const auto exits = settings ? std::span<const RecipeBack>(cookingPrefsBack) : station.back;
     int rows = 0, recipes = 0;
@@ -509,7 +520,7 @@ RecipeCapture InspectRecipeBindings(const RecipeStation& station, const zCViewDi
         }
         if (std::none_of(exits.begin(), exits.end(), [&](const RecipeBack& back) {
             return binding.order == back.order && ScriptInstance(binding.instance, back.instance)
-                && ScriptInstance(binding.action, back.action.symbol) && MatchesScript(back.action);
+                && ScriptInstance(binding.action, back.action.symbol) && MatchRecipeScript(back.action, variants);
         })) return RecipeCapture::Conflict;
     }
     return rows == view.Choices && recipes > 0 && HasVerifiedInfoBindings(&view)
@@ -525,20 +536,26 @@ bool MatchesArcholosRecipe(const RecipeStation& station, int production, int cat
         return matched;
     };
     if (!RecipeListShape(view)) return result(RecipeReason::Shape);
-    for (const auto& script : recipeScripts)
-        if (!MatchesScript(script)) return result(RecipeReason::Fingerprint);
-    if (settings && !MatchesScript(cookingPrefsEntry)) return result(RecipeReason::Fingerprint);
+    auto variants = recipeEither;
+    for (const auto& script : recipeScripts) {
+        variants = MatchRecipeScript(script, variants);
+        if (!variants) return result(RecipeReason::Fingerprint);
+    }
+    if (settings) {
+        variants = MatchRecipeScript(cookingPrefsEntry, variants);
+        if (!variants) return result(RecipeReason::Fingerprint);
+    }
 
     if (manager->Mode == Manager::INFO_MGR_MODE_CHOICE) {
         recipeProof.reset();
         const auto recipe = ScriptInt(station.activeRecipe, true);
         if (!settings && manager->Info && manager->Info->pd.nr >= station.first && manager->Info->pd.nr < station.end
             && ScriptInt(station.activeInfo, true) == manager->Info->instance
-            && recipe && *recipe >= 0 && MatchesScript(station.amount)) return result(RecipeReason::Capture, true);
+            && recipe && *recipe >= 0 && MatchRecipeScript(station.amount, variants)) return result(RecipeReason::Capture, true);
         return result(RecipeReason::Amount);
     }
 
-    const auto captured = InspectRecipeBindings(station, *view, settings);
+    const auto captured = InspectRecipeBindings(station, *view, settings, variants);
     if (captured == RecipeCapture::Conflict) return result(RecipeReason::ConflictingRows);
     if (captured == RecipeCapture::Complete) return result(RecipeReason::Capture, true);
     const bool retained = recipeProof && SameRecipeProof(*recipeProof, *view, production, category, mode);
@@ -1046,6 +1063,63 @@ bool MatchesScript(const Fingerprint& function) {
         hash = (hash ^ static_cast<unsigned char>(bytecode.stack[offset + i])) * 16777619u;
     }
     return hash == function.hash;
+}
+
+void TraceRecipeFingerprintOnce(const RecipeFingerprint& function, const char* reason, int offset,
+                                std::uint32_t raw, std::uint32_t canonical, unsigned candidates) {
+    static unsigned long generation = 0;
+    static std::array<const RecipeFingerprint*, 24> seen{};
+    if (generation != choiceGeneration) { generation = choiceGeneration; seen.fill(nullptr); }
+    if (std::find(seen.begin(), seen.end(), &function) != seen.end()) return;
+    const auto slot = std::find(seen.begin(), seen.end(), nullptr);
+    if (slot == seen.end()) return;
+    *slot = &function;
+    TraceRecipeFingerprint(function.symbol, reason, offset, raw, canonical, candidates, choiceGeneration);
+}
+
+unsigned MatchRecipeScript(const RecipeFingerprint& function, unsigned variants) {
+    auto* symbol = parser ? parser->GetSymbol(zSTRING(function.symbol)) : nullptr;
+    if (!symbol || symbol->type != zPAR_TYPE_FUNC || !symbol->HasFlag(zPAR_FLAG_CONST)
+        || symbol->HasFlag(zPAR_FLAG_CLASSVAR) || symbol->ele != function.parameters) {
+        TraceRecipeFingerprintOnce(function, "symbol", -1, 0, 0, variants);
+        return 0;
+    }
+    // Read the engine's live symbol, not a byte offset taken from a DAT on disk.
+    int offset = -1;
+    symbol->GetStackPos(offset, 0);
+    const auto& bytecode = parser->stack;
+    if (!bytecode.stack || offset < 0 || function.length <= 0 || bytecode.stacksize < function.length
+        || offset > bytecode.stacksize - function.length) {
+        TraceRecipeFingerprintOnce(function, "bounds", offset, 0, 0, variants);
+        return 0;
+    }
+    const auto* body = reinterpret_cast<const unsigned char*>(bytecode.stack + offset);
+    constexpr int whileOp = 427, endOp = 528, resumeAt = 422, exitAt = 533;
+    constexpr unsigned char sourceWhile[]{61, 0xce, 0x54, 0, 0}; // CALL WHILE (21710)
+    constexpr unsigned char sourceEnd[]{65, 0xd6, 0x29, 0, 0};     // PUSHVAR END (10710)
+    const auto word = [body](int at) {
+        return std::uint32_t(body[at]) | (std::uint32_t(body[at + 1]) << 8)
+            | (std::uint32_t(body[at + 2]) << 16) | (std::uint32_t(body[at + 3]) << 24);
+    };
+    // Ikarus rewrites the one caller WHILE/END pair after its first run.
+    // Accept only its exact two opcodes AND exact two in-function destinations.
+    // A partial or different rewrite is hashed as-is and stays native.
+    const bool normalized = function.ikarusWhile && function.length >= exitAt
+        && body[whileOp] == 76 && word(whileOp + 1) == static_cast<std::uint32_t>(offset + exitAt)
+        && body[endOp] == 75 && word(endOp + 1) == static_cast<std::uint32_t>(offset + resumeAt);
+    auto raw = std::uint32_t{2166136261u};
+    auto canonical = raw;
+    for (int i = 0; i < function.length; ++i) {
+        const auto token = normalized && i >= whileOp && i < whileOp + 5 ? sourceWhile[i - whileOp]
+            : normalized && i >= endOp && i < endOp + 5 ? sourceEnd[i - endOp] : body[i];
+        raw = (raw ^ body[i]) * 16777619u;
+        canonical = (canonical ^ token) * 16777619u;
+    }
+    const unsigned found = (canonical == function.hash ? recipeOriginal : 0u)
+        | (canonical == (function.alternate ? function.alternate : function.hash) ? recipeAlternate : 0u);
+    if (!(found & variants))
+        TraceRecipeFingerprintOnce(function, found ? "mixed-profile" : "hash", offset, raw, canonical, variants);
+    return found & variants;
 }
 
 std::string MiningCounterName(const MiningProfile& mine, std::size_t index) {

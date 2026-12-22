@@ -16,7 +16,8 @@ with TemporaryDirectory() as output:
     mouse = mouse.replace("reinterpret_cast<int(__cdecl*)()>(0x004D3D30)();", "std::abort();")
     (directory / "mock_choice_mouse.hpp").write_text(mouse)
     adapter = adapter.replace('#include "choice_trace.hpp"', 'void TraceChoice(const char*, const Manager*, int = -1) {}\n'
-                              'void TraceRecipe(const char*, const Manager*, int, int, int, int, int, int, int, int, int, int, unsigned long) {}')
+                              'void TraceRecipe(const char*, const Manager*, int, int, int, int, int, int, int, int, int, int, unsigned long) {}\n'
+                              'void TraceRecipeFingerprint(const char*, const char*, int, std::uint32_t, std::uint32_t, unsigned, unsigned long) {}')
     win32 = (root / "src/mouse_win32.hpp").read_text()
     win32 = win32.replace('#include <Windows.h>', '').replace('#include <commctrl.h>', '')
     win32 = win32.replace('#pragma comment(lib, "comctl32.lib")', '')

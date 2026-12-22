@@ -1622,10 +1622,55 @@ int main(int argc, char** argv) {
             parser->symbols[f.symbol]={zPAR_TYPE_FUNC,0,f.offset,zPAR_FLAG_CONST,{}};
         };
         parser->stack={recipeCode.data(),static_cast<int>(recipeCode.size())};
-        fingerprint(recipeScripts[0],{0,187,114,26,143});
-fingerprint(recipeScripts[1],{0,68,13,18,60});
-fingerprint(recipeScripts[2],{0,53,52,131,113});
-fingerprint(recipeScripts[3],{1,195,83,83,71});
+        const auto placeRecipe = [&](const RecipeFingerprint& f, int offset, std::array<unsigned char,5> bytes) {
+            auto* start = recipeCode.data()+offset;
+            std::fill_n(start,f.length,0);
+            std::copy(bytes.begin(),bytes.end(),start+f.length-5);
+            if (f.ikarusWhile) {
+                const std::array<unsigned char,5> callWhile{61,0xce,0x54,0,0}, pushEnd{65,0xd6,0x29,0,0};
+                std::copy(callWhile.begin(),callWhile.end(),start+427);
+                std::copy(pushEnd.begin(),pushEnd.end(),start+528);
+            }
+            parser->symbols[f.symbol]={zPAR_TYPE_FUNC,f.parameters,offset,zPAR_FLAG_CONST,{}};
+        };
+        const auto originalShow = [&] {placeRecipe(recipeScripts[0],recipeScripts[0].offset,{0,187,114,26,143});};
+        const auto installCore = [&](bool alt) {
+            const int shift=alt ? 15 : 0;
+            if (alt) placeRecipe(recipeScripts[0],recipeScripts[0].offset+shift,{1,222,142,234,98});
+            else originalShow();
+            placeRecipe(recipeScripts[1],recipeScripts[1].offset,{0,68,13,18,60});
+            placeRecipe(recipeScripts[2],recipeScripts[2].offset+shift,
+                        alt ? std::array<unsigned char,5>{2,201,216,54,169} : std::array<unsigned char,5>{6,74,1,238,163});
+            placeRecipe(recipeScripts[3],recipeScripts[3].offset+shift,
+                        alt ? std::array<unsigned char,5>{0,54,42,18,3} : std::array<unsigned char,5>{1,195,83,83,71});
+        };
+        const auto updateLoop = [&](int shift, bool pair, bool wrong = false) {
+            const int offset=recipeScripts[2].offset+shift;
+            const auto vmJump = [&](int pc, unsigned char opcode, int to) {
+                recipeCode[offset+pc]=opcode;
+                for (int i=0; i<4; ++i) recipeCode[offset+pc+1+i]=static_cast<unsigned char>(to>>(i*8));
+            };
+            vmJump(427,76,offset+533+(wrong ? 1 : 0));
+            if (pair) vmJump(528,75,offset+422);
+        };
+        installCore(false);
+        assert(MatchRecipeScript(recipeScripts[2],recipeEither)==recipeOriginal);
+        updateLoop(0,false);
+        assert(MatchRecipeScript(recipeScripts[2],recipeEither)==0); // Partial rewrite.
+        updateLoop(0,true,true);
+        assert(MatchRecipeScript(recipeScripts[2],recipeEither)==0); // Wrong branch destination.
+        updateLoop(0,true);
+        assert(MatchRecipeScript(recipeScripts[2],recipeEither)==recipeOriginal);
+        recipeCode[recipeScripts[2].offset+531]^=1;
+        assert(MatchRecipeScript(recipeScripts[2],recipeEither)==0); // Wrong back edge.
+        updateLoop(0,true);
+        ++recipeCode[recipeScripts[2].offset+800];
+        assert(MatchRecipeScript(recipeScripts[2],recipeEither)==0); // Changed instruction outside the pair.
+        installCore(false);
+        parser->stack.stacksize=recipeScripts[2].offset+recipeScripts[2].length-1;
+        assert(MatchRecipeScript(recipeScripts[2],recipeEither)==0);
+        parser->stack.stacksize=static_cast<int>(recipeCode.size());
+        updateLoop(0,true); // Normalized by native CraftingView before the user enters the list.
         fingerprint(cookingBack[0].action,{0,71,236,85,128});
         fingerprint(scrollBack[0].action,{0,144,109,138,209});
         fingerprint(recipeStations[0].amount,{0,133,163,54,251});
@@ -1765,6 +1810,20 @@ fingerprint(recipeScripts[3],{1,195,83,83,71});
         var("CRAFTINGVIEWLASTCHOICE",1,true);
         Render();
         assert(recipeProof && frame);
+        // Same live cooking route in the audited relocated Russian profile.
+        // Partial/mixed profiles must not yield to our UI, even with a real card.
+        installCore(true);
+        assert(MatchRecipeScript(recipeScripts[2],recipeEither)==recipeAlternate);
+        updateLoop(15,true);
+        assert(MatchRecipeScript(recipeScripts[2],recipeEither)==recipeAlternate);
+        originalShow();
+        checkNative();
+        installCore(true);
+        updateLoop(15,true);
+        Render();
+        assert(recipeProof && frame && frame->interactive && frame->archolosList==ArcholosList::Recipe);
+        installCore(false);
+        updateLoop(0,true);
         ++choiceGeneration;
         var("CRAFTINGVIEW_ISOPEN",0,true);
         checkNative(); // Same pointer, different generation still requires new proof.
@@ -1820,6 +1879,16 @@ fingerprint(recipeScripts[3],{1,195,83,83,71});
         nativeManager.Info=&preview;
         preview.instance=701;
         preview.pd.nr=10207;
+        installCore(true);
+        updateLoop(15,true);
+        checkNative(); // An original-only amount handler cannot serve the alternate suite.
+        const auto& amount=recipeStations[0].amount;
+        placeRecipe(amount,amount.offset+15,{2,63,137,76,8});
+        Render();
+        assert(frame && frame->archolosList==ArcholosList::Recipe);
+        installCore(false);
+        updateLoop(0,true);
+        placeRecipe(amount,amount.offset,{0,133,163,54,251});
         Render();
         assert(frame && frame->archolosList==ArcholosList::Recipe);
         const auto expectedTop=RecipePanelTop();
