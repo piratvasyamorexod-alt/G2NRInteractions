@@ -376,7 +376,7 @@ void NativeExit() {
 
 int main(int argc, char** argv) {
     // Synthetic stand-in bytes with the same hashes, no game script goes into this fixture.
-    std::vector<unsigned char> data(2400000);
+    std::vector<unsigned char> data(3000000);
     const auto set = [&](const Fingerprint& f, std::array<unsigned char,5> tail) {
         std::copy(tail.begin(),tail.end(),data.begin()+f.offset+f.length-5);
         parser->symbols[f.symbol]={zPAR_TYPE_FUNC,1,f.offset,zPAR_FLAG_CONST,{}};
@@ -402,6 +402,49 @@ int main(int argc, char** argv) {
             parser->symbols[name]={zPAR_TYPE_INT,1,0,0,{}};
         }
     }
+    set(archolosEnd,{221,84,0,185,10});
+    set(archolosLearn,{153,138,0,204,15});
+    set(mines[3].script[0],{14,155,0,1,231});
+    set(mines[3].script[1],{82,31,0,31,124});
+    set(mines[3].script[2],{105,118,0,120,248});
+    set(mines[3].extraScript[0],{181,58,0,70,2});
+    set(mines[3].extraScript[1],{208,223,0,123,201});
+    set(mines[4].script[0],{105,232,0,229,32});
+    set(mines[4].script[1],{37,30,1,25,35});
+    set(mines[4].script[2],{152,108,0,152,229});
+    set(mines[4].extraScript[0],{126,226,2,253,175});
+    set(mines[4].extraScript[1],{108,104,0,205,223});
+    set(mines[5].script[0],{191,84,0,113,34});
+    set(mines[5].script[1],{32,122,1,115,64});
+    set(mines[5].script[2],{184,233,2,118,72});
+    set(mines[5].extraScript[0],{30,152,2,196,8});
+    set(mines[5].extraScript[1],{124,179,1,31,12});
+    set(mines[6].script[0],{5,131,0,80,208});
+    set(mines[6].script[1],{84,192,4,77,124});
+    set(mines[6].script[2],{129,164,0,198,210});
+    set(mines[6].extraScript[0],{118,32,0,19,180});
+    set(mines[6].extraScript[1],{136,2,0,96,117});
+    set(mines[6].extraScript[3],{56,180,0,53,36});
+    set(mines[6].extraScript[4],{105,237,2,231,38});
+    set(mines[7].script[0],{94,160,0,194,149});
+    set(mines[7].script[1],{62,124,1,2,50});
+    set(mines[7].script[2],{218,14,0,124,90});
+    set(mines[7].extraScript[0],{5,116,0,72,77});
+    set(mines[7].extraScript[1],{121,196,1,75,216});
+    set(mines[7].extraScript[3],{3,246,0,12,23});
+    set(mines[7].extraScript[4],{101,254,1,45,241});
+    constexpr int archProduction[]{40, 41, 42, 51, 31};
+    for (int kind=3;kind<=7;++kind) {
+        const auto& mine=mines[kind];
+        parser->symbols[mine.production]={zPAR_TYPE_INT,1,archProduction[kind-3],zPAR_FLAG_CONST,{}};
+        parser->ids[mine.instance]=100+kind;
+        parser->ids[mine.script[1].symbol]=110+kind;
+        const auto count=mine.counters+mine.extraCounters+(mine.namedCounter ? 1 : 0);
+        for (std::size_t site=0;site<count;++site)
+            parser->symbols[MiningCounterName(mine,site)]={zPAR_TYPE_INT,1,0,0,{}};
+    }
+    for (auto name : {"GOLDCOUNTER_PICKAXEBROKE","GOLDCOUNTER_NEEDTOTAKEBREAK","SQ119_NEEDTOREST"})
+        parser->symbols[name]={zPAR_TYPE_INT,1,0,0,{}};
     parser->stack={data.data(),static_cast<int>(data.size())};
     parser->symbols["MOBSI_NONE"]={zPAR_TYPE_INT,1,0,zPAR_FLAG_CONST,{}};
     for (unsigned i=1;i<=53;++i) {
@@ -1472,6 +1515,173 @@ int main(int argc, char** argv) {
     assert(!View().HasOpened && nativeTextures == noProgressTextures + 1);
     NativeExit();
 
+
+    // Exercise the same click, native callback and new-list entry points as
+    // Odyssee; site consumption need not yield an item in Archolos.
+    {
+        const auto nativeHour=AcceptInfoHook.ptr;
+        auto& pickaxe=parser->symbols["GOLDCOUNTER_PICKAXEBROKE"].value;
+        auto& fatigue=parser->symbols["GOLDCOUNTER_NEEDTOTAKEBREAK"].value;
+        auto& needRest=parser->symbols["SQ119_NEEDTOREST"].value;
+        auto openArch = [&](int kind, std::size_t site) {
+            OpenMine();
+            const auto& mine=mines[kind];
+            simulatedCounter=MiningCounterName(mine,site);
+            parser->symbols[simulatedCounter].value=0;
+            vein.onStateFuncName=zSTRING(mine.mobState);
+            parser->symbols["PLAYER_MOBSI_PRODUCTION"].value=archProduction[kind-3];
+            options[1].instance=100+kind;
+            options[1].pd.information=110+kind;
+            options[1].pd.description=zSTRING("Strike with the pickaxe.");
+            CollectOptions(&nativeManager,nullptr);
+            Tick(); Render();
+            assert(frame && frame->panel.miningTab.w>0 && CurrentMining(View())->profile==&mine);
+        };
+        auto closeArch = [&] {
+            EndInfoSession(&nativeManager,nullptr);
+            AcceptInfoHook.ptr=nativeHour;
+            vein.onStateFuncName=zSTRING("GOLDHACKEN");
+            options[1]=stockMineRow;
+            simulatedCounter="GOLDMOB_01_AMOUNT";
+            pickaxe=fatigue=needRest=0;
+        };
+        auto acceptArch = [&] {
+            assert(View().IsDone && View().ChoiceSelected==1);
+            AcceptInfo(&nativeManager,&options[1]);
+            View().IsDone=0;
+        };
+        auto recollectArch = [&] {
+            CollectOptions(&nativeManager,nullptr);
+            Tick();
+        };
+
+        for (int kind : {3,4,5,6,7}) {
+            const auto& mine=mines[kind];
+            // Side-quest iron, last silver/ore/cave sites, and the named Araxos site.
+            const auto last=mine.counters+mine.extraCounters+(mine.namedCounter ? 1 : 0)-1;
+            openArch(kind,last);
+            simulatedReserve=2;
+            const int yieldBefore=digs;
+            AcceptInfoHook.ptr=[](Manager*,oCInfo* info) {
+                assert(info==&options[1]);
+                if (simulatedReserve-- == 0) {
+                    parser->symbols["PLAYER_MOBSI_PRODUCTION"].value=0;
+                    return;
+                }
+                // Simulate two misses with no inventory or extraction-proficiency change.
+                ++parser->symbols[simulatedCounter].value;
+                if (miningRun->before.gold) {
+                    ++parser->symbols["GOLDCOUNTER_PICKAXEBROKE"].value;
+                    ++parser->symbols["GOLDCOUNTER_NEEDTOTAKEBREAK"].value;
+                }
+            };
+            ClickAt(frame->panel.miningTab);
+            assert(miningRun && !IsAutoChoiceView(&View()));
+            View().TimeClose=0.05f;
+            AdvanceChoiceFX(&View(),nullptr);
+            assert(View().TimeClose==0.05f && View().DurationClose==0.25f && !View().HasClosed);
+            View().TimeClose=0;
+            acceptArch();
+            Tick(); // No fresh native choice generation yet.
+            assert(!View().IsDone && miningRun && miningRun->site==last);
+            recollectArch();
+            acceptArch();
+            recollectArch();
+            acceptArch();
+            assert(!miningRun && parser->symbols[simulatedCounter].value==2 && digs==yieldBefore);
+            closeArch();
+        }
+
+        // A familiar symbol in an altered build, invalid counters or a nonnative menu row
+        // does not start automation.
+        openArch(3,0);
+        const auto check=static_cast<std::size_t>(mines[3].extraScript[0].offset);
+        data[check]^=1;
+        Render();
+        assert(frame && !frame->panel.miningTab.w);
+        data[check]^=1;
+        Render();
+        auto& amount=parser->symbols[simulatedCounter].value;
+        amount=-1;
+        ClickAt(frame->panel.miningTab);
+        assert(!miningRun && !View().IsDone);
+        amount=0;
+        options[1].pd.information=999;
+        recollectArch();
+        Render();
+        assert(!frame->panel.miningTab.w);
+        closeArch();
+
+        // Even a legitimate progress callback cannot arm another row after another
+        // site changed. Consecutive callbacks must refer to the same site, too.
+        openArch(4,0);
+        simulatedReserve=2;
+        ClickAt(frame->panel.miningTab);
+        acceptArch();
+        ++parser->symbols[MiningCounterName(mines[4],1)].value;
+        recollectArch();
+        assert(!miningRun && !View().IsDone);
+        closeArch();
+
+        openArch(5,0);
+        simulatedReserve=2;
+        ClickAt(frame->panel.miningTab);
+        acceptArch();
+        recollectArch();
+        simulatedCounter=MiningCounterName(mines[5],1);
+        acceptArch();
+        assert(!miningRun && handoff.State()==ChoiceHandoff::Phase::NativeOnly);
+        closeArch();
+
+        // Native terminal gold callbacks can still spend a site unit. Never
+        // repeat after the break (cave) or the rest path (Araxos).
+        for (const int kind : {6,7}) {
+            openArch(kind,0);
+            pickaxe=24;
+            fatigue=49;
+            int calls=0;
+            AcceptInfoHook.ptr=+[](Manager*,oCInfo* info) {
+                assert(info==&options[1]);
+                ++parser->symbols[simulatedCounter].value;
+                if (miningRun->before.gold->fatigue==49) {
+                    ++parser->symbols["GOLDCOUNTER_PICKAXEBROKE"].value;
+                    ++parser->symbols["GOLDCOUNTER_NEEDTOTAKEBREAK"].value;
+                } else if (miningRun->profile->native==MiningNative::ArcholosAraxos) {
+                    parser->symbols["SQ119_NEEDTOREST"].value=1;
+                }
+            };
+            ClickAt(frame->panel.miningTab);
+            acceptArch(); ++calls;
+            assert(miningRun && pickaxe==25 && fatigue==50);
+            recollectArch();
+            acceptArch(); ++calls;
+            recollectArch();
+            assert(!miningRun && !View().IsDone && calls==2 && parser->symbols[simulatedCounter].value==2);
+            if (kind==7) assert(needRest==1);
+            closeArch();
+        }
+
+        // A real cancel after a callback must prevent another automatic submit.
+        openArch(3,0);
+        simulatedReserve=5;
+        ClickAt(frame->panel.miningTab);
+        acceptArch();
+        assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && !miningRun);
+        recollectArch();
+        assert(!View().IsDone);
+        closeArch();
+
+        openArch(5,0);
+        simulatedReserve=5;
+        ClickAt(frame->panel.miningTab);
+        acceptArch();
+        auto* oldMob=hero.mob;
+        hero.mob=nullptr;
+        recollectArch();
+        assert(!miningRun && !View().IsDone);
+        hero.mob=oldMob;
+        closeArch();
+    }
 
     // Ordinary dialogue exit and session replacement complete while the engine is still live.
     OpenMine();

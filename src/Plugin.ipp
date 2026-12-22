@@ -137,13 +137,23 @@ const zCViewDialogChoice* boundView = nullptr;
 Manager* collector = nullptr;
 const oCInfo* pendingInfo = nullptr;
 
-using MiningCounters = std::array<int, 53>;
+using MiningCounters = std::array<int, 60>;
+struct GoldMiningState {
+    int pickaxe, fatigue;
+    bool operator==(const GoldMiningState&) const = default;
+};
+struct MiningProgress {
+    MiningCounters sites{};
+    std::optional<GoldMiningState> gold;
+    bool operator==(const MiningProgress&) const = default;
+};
 struct MiningProfile;
 struct MiningRun {
     const MiningProfile* profile;
     const oCMobInter* mob;
     int instance, action;
-    MiningCounters before;
+    MiningProgress before;
+    std::optional<std::size_t> site;
     bool executing = false;
     bool accepted = false;
     bool tracedBackground = false;
@@ -494,6 +504,8 @@ constexpr std::array<Fingerprint, 4> goldScript{{
     endProduction
 }};
 
+enum class MiningNative { Odyssee, ArcholosOre, ArcholosCave, ArcholosAraxos };
+
 struct MiningProfile {
     const char* mobState;
     const char* production;
@@ -502,7 +514,15 @@ struct MiningProfile {
     std::size_t counters;
     const wchar_t* label;
     std::array<Fingerprint, 4> script;
+    MiningNative native = MiningNative::Odyssee;
+    const char* extraPrefix = nullptr;
+    std::size_t extraCounters = 0;
+    const char* namedCounter = nullptr;
+    std::array<Fingerprint, 5> extraScript{};
 };
+
+constexpr Fingerprint archolosEnd{"B_ENDPRODUCTIONDIALOG", 2706172, 49, 0x7bf7fabfu};
+constexpr Fingerprint archolosLearn{"B_TEACHEXTRACTION_MYSELF", 2744439, 87, 0x17965743u};
 
 constexpr MiningProfile mines[]{
     {"GOLDHACKEN", "MOBSI_GOLDHACKEN", "PC_GOLDHACKEN_ADDON_HOUR", "GOLDMOB", 53,
@@ -521,7 +541,76 @@ constexpr MiningProfile mines[]{
          {"B_RUBINMOB_BESTIMMUNG", 2336263, 1210, 0x6cc7aa2au},
          endProduction
      }}},
+    // Verified against native Archolos 2.0.1. No names-only detection or
+    // global inventory/proficiency deltas: a miss still uses one unit at a site.
+    {"MINING_IRON", "MOBSI_MINING_IRON", "PC_MINING_IRON_HOUR",
+     "MINING_IRON", 50, L"Добыть всё железо", {{
+         {"MINING_IRON_S1", 2976457, 139, 0x65245cbau},
+         {"PC_MINING_IRON_HOUR_INFO", 2980745, 432, 0xa0ea3623u},
+         {"B_IRONMINE_CHECKWP", 2972539, 3918, 0x9453dc14u},
+         archolosEnd
+     }}, MiningNative::ArcholosOre, "MINING_IRON_SQ301", 10, nullptr, {{
+         {"PC_MINING_IRON_HOUR_CONDITION", 2980722, 23, 0x8d08356au},
+         {"PC_MINING_IRON_END_INFO", 2980557, 98, 0x62be3bb6u},
+         archolosLearn
+     }}},
+    {"MINING_SILVER", "MOBSI_MINING_SILVER", "PC_MINING_SILVER_HOUR",
+     "MINING_SILVER", 38, L"Добыть всё серебро", {{
+         {"MINING_SILVER_S1", 2983697, 139, 0x4d4ec979u},
+         {"PC_MINING_SILVER_HOUR_INFO", 2986267, 1046, 0x15256c17u},
+         {"B_SILVERMINE_CHECKWP", 2981177, 2520, 0x2952f222u},
+         archolosEnd
+     }}, MiningNative::ArcholosOre, nullptr, 0, nullptr, {{
+         {"PC_MINING_SILVER_HOUR_CONDITION", 2986244, 23, 0x56014f49u},
+         {"PC_MINING_SILVER_END_INFO", 2986079, 98, 0x2cf28739u},
+         archolosLearn
+     }}},
+    {"MINING_ORE", "MOBSI_MINING_ORE", "PC_MINING_ORE_HOUR",
+     "MINING_ORE", 9, L"Добыть всю магическую руду", {{
+         {"MINING_ORE_S1", 2987916, 139, 0xf83932d1u},
+         {"PC_MINING_ORE_HOUR_INFO", 2988858, 563, 0xe6822009u},
+         {"B_OREMINE_CHECKWP", 2987313, 603, 0xd65a30deu},
+         archolosEnd
+     }}, MiningNative::ArcholosOre, nullptr, 0, nullptr, {{
+         {"PC_MINING_ORE_HOUR_CONDITION", 2988835, 23, 0x28f8d0e7u},
+         {"PC_MINING_ORE_END_INFO", 2988670, 98, 0xe3f9d5beu},
+         archolosLearn
+     }}},
+    {"GOLDHACKEN_CAVE", "MOBSI_GOLDHACKEN_CAVE", "PC_GOLDHACKEN_CAVE_ADDON_HOUR",
+     "GOLDMOB_CAVE", 4, L"Добыть всё золото", {{
+         {"GOLDHACKEN_CAVE_S1", 2752631, 205, 0x7becce93u},
+         {"PC_GOLDHACKEN_CAVE_ADDON_HOUR_INFO", 2753799, 846, 0x8952a98cu},
+         {"B_CAVE_CHECKWP", 2752369, 262, 0x87ca1afeu},
+         archolosEnd
+     }}, MiningNative::ArcholosCave, nullptr, 0, nullptr, {{
+         {"PC_GOLDHACKEN_CAVE_ADDON_HOUR_CONDITION", 2753494, 23, 0xfa34e44eu},
+         {"PC_GOLDHACKEN_CAVE_END_INFO", 2753298, 129, 0xba7ccc06u},
+         archolosLearn,
+         {"GOLDCOUNTER_CAVE_PICKAXEBROKE_PREPARE", 2753517, 80, 0x9c1a40f8u},
+         {"GOLDCOUNTER_CAVE_PICKAXEBROKE_APPLY", 2753597, 202, 0x677bb598u}
+     }}},
+    {"GOLDHACKEN_ARAXOSMINE", "MOBSI_GOLDHACKEN_ARAXOSMINE", "PC_GOLDHACKEN_ARAXOSMINE_ADDON_HOUR",
+     "GOLDMOB_ARAXOSMINE", 24, L"Добыть всё золото", {{
+         {"GOLDHACKEN_ARAXOSMINE_S1", 2748283, 466, 0xb632282au},
+         {"PC_GOLDHACKEN_ARAXOSMINE_ADDON_HOUR_INFO", 2751322, 1047, 0x25ca0cfeu},
+         {"B_MINE_CHECKWP", 2746656, 1627, 0xf1d6f595u},
+         archolosEnd
+     }}, MiningNative::ArcholosAraxos, nullptr, 0, "GOLDMOB_ARAXOSMINE_NIKOLT_AMOUNT", {{
+         {"PC_GOLDHACKEN_ARAXOSMINE_ADDON_HOUR_CONDITION", 2750734, 97, 0x31582e0bu},
+         {"PC_GOLDHACKEN_ARAXOSMINE_END_INFO", 2750492, 175, 0x88af2148u},
+         archolosLearn,
+         {"GOLDCOUNTER_PICKAXEBROKE_PREPARE", 2750831, 80, 0x9ee4e4efu},
+         {"GOLDCOUNTER_PICKAXEBROKE_APPLY", 2750911, 411, 0x0bebd817u}
+     }}},
 };
+
+bool ArcholosMining(const MiningProfile& profile) {
+    return profile.native != MiningNative::Odyssee;
+}
+
+bool ArcholosMiningActive() {
+    return miningRun && ArcholosMining(*miningRun->profile);
+}
 
 const MiningProfile* MiningProduction(oCNpc& hero) {
     const auto* mob = hero.GetInteractMob();
@@ -548,25 +637,67 @@ bool MatchesScript(const Fingerprint& function) {
     return hash == function.hash;
 }
 
-std::optional<MiningCounters> ReadMiningCounters(const MiningProfile& mine) {
-    MiningCounters counters{};
-    for (std::size_t i = 0; i < mine.counters; ++i) {
-        char name[24]{};
-        std::snprintf(name, sizeof(name), "%s_%02u_AMOUNT", mine.counterPrefix, static_cast<unsigned>(i + 1));
-        const auto value = ScriptInt(name, false);
-        if (!value || *value < 0) return std::nullopt;
-        counters[i] = *value;
+std::string MiningCounterName(const MiningProfile& mine, std::size_t index) {
+    const char* prefix = mine.counterPrefix;
+    if (index >= mine.counters) {
+        index -= mine.counters;
+        if (index >= mine.extraCounters) return mine.namedCounter ? mine.namedCounter : "";
+        prefix = mine.extraPrefix;
     }
-    return counters;
+    char name[48]{};
+    std::snprintf(name, sizeof(name), "%s_%02u_AMOUNT", prefix, static_cast<unsigned>(index + 1));
+    return name;
 }
 
-bool AdvancedMining(const MiningCounters& before, const MiningCounters& after) {
-    int changed = 0;
+constexpr int archolosPickaxeLimit = 25;
+constexpr int archolosFatigueLimit = 50;
+
+std::optional<MiningProgress> ReadMiningProgress(const MiningProfile& mine) {
+    MiningProgress result{};
+    const auto count = mine.counters + mine.extraCounters + (mine.namedCounter ? 1 : 0);
+    if (count > result.sites.size()) return std::nullopt;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto value = ScriptInt(MiningCounterName(mine, i), false);
+        if (!value || *value < 0) return std::nullopt;
+        result.sites[i] = *value;
+    }
+    if (mine.native == MiningNative::ArcholosCave || mine.native == MiningNative::ArcholosAraxos) {
+        const auto pickaxe = ScriptInt("GOLDCOUNTER_PICKAXEBROKE", false);
+        const auto fatigue = ScriptInt("GOLDCOUNTER_NEEDTOTAKEBREAK", false);
+        if (!pickaxe || *pickaxe < 0 || *pickaxe > archolosPickaxeLimit
+            || !fatigue || *fatigue < 0 || *fatigue > archolosFatigueLimit) return std::nullopt;
+        if (mine.native == MiningNative::ArcholosAraxos && ScriptInt("SQ119_NEEDTOREST", false) != 0)
+            return std::nullopt;
+        result.gold = GoldMiningState{*pickaxe, *fatigue};
+    }
+    return result;
+}
+
+bool NativeGoldStops(const MiningProfile& mine, const MiningProgress& before) {
+    if (!before.gold) return false;
+    const auto [pickaxe, fatigue] = *before.gold;
+    // The verified callbacks can still spend a site unit after scheduling
+    // a pickaxe break or ending for rest. Let the stock action run once, but
+    // do not interpret that site delta as permission to submit another row.
+    return pickaxe == archolosPickaxeLimit || (fatigue == archolosFatigueLimit
+        && (mine.native == MiningNative::ArcholosAraxos || pickaxe == archolosPickaxeLimit - 1));
+}
+
+bool NativeGoldAdvanced(const MiningProgress& before, const MiningProgress& after) {
+    if (!before.gold) return !after.gold;
+    const auto [pickaxe, fatigue] = *before.gold;
+    return after.gold && after.gold->pickaxe == pickaxe + 1
+        && after.gold->fatigue == (std::min)(fatigue + 1, archolosFatigueLimit);
+}
+
+std::optional<std::size_t> AdvancedMiningSite(const MiningCounters& before, const MiningCounters& after) {
+    std::optional<std::size_t> changed;
     for (std::size_t i = 0; i < before.size(); ++i) {
         if (after[i] == before[i]) continue;
-        if (after[i] <= before[i] || after[i] - before[i] != 1 || ++changed != 1) return false;
+        if (after[i] <= before[i] || after[i] - before[i] != 1 || changed) return std::nullopt;
+        changed = i;
     }
-    return changed == 1;
+    return changed;
 }
 
 struct MiningOption { int row, instance, action; const MiningProfile* profile; };
@@ -579,6 +710,8 @@ std::optional<MiningOption> CurrentMining(zCViewDialogChoice& view, bool require
     auto* mob = player->GetInteractMob();
     if (!mob || (requireMobReady && !mob->IsInState(player, 1))) return std::nullopt;
     for (const auto& fingerprint : mine->script) if (!MatchesScript(fingerprint)) return std::nullopt;
+    for (const auto& fingerprint : mine->extraScript)
+        if (fingerprint.symbol && !MatchesScript(fingerprint)) return std::nullopt;
     const int action = parser->GetIndex(zSTRING(mine->script[1].symbol));
     const int instance = parser->GetIndex(zSTRING(mine->instance));
     if (action < 0 || instance < 0) return std::nullopt;
@@ -836,7 +969,11 @@ void __fastcall AcceptInfo(Manager* self, oCInfo* info) {
     if (miningRun) {
         if (!info || self != manager || info->instance != miningRun->instance
             || info->pd.information != miningRun->action
-            || handoff.State() != ChoiceHandoff::Phase::Pending || miningRun->executing) {
+            || handoff.State() != ChoiceHandoff::Phase::Pending || miningRun->executing
+            || (ArcholosMiningActive() && (!DialogEnvironmentAvailable() || GameOwnsDialogue()
+                || player != nativePlayer || ogame->GetGameWorld() != nativeWorld || self->Npc != player
+                || self->DlgChoice != submittedView || player->GetInteractMob() != miningRun->mob
+                || MiningProduction(*player) != miningRun->profile))) {
             UseNativeUI("auto-unexpected-action");
         } else {
             miningRun->executing = true;
@@ -856,10 +993,21 @@ void __fastcall AcceptInfo(Manager* self, oCInfo* info) {
         SuspendChoiceInput();
         return;
     }
-    const auto counters = ReadMiningCounters(*miningRun->profile);
-    if (!counters || !AdvancedMining(miningRun->before, *counters)) {
+    const auto& profile = *miningRun->profile;
+    if (NativeGoldStops(profile, miningRun->before)) {
+        UseNativeUI("auto-native-gold-limit");
+        return;
+    }
+    const auto progress = ReadMiningProgress(profile);
+    const auto site = progress ? AdvancedMiningSite(miningRun->before.sites, progress->sites) : std::nullopt;
+    if (!site || !NativeGoldAdvanced(miningRun->before, *progress)
+        || (ArcholosMining(profile) && miningRun->site && miningRun->site != site)) {
         UseNativeUI("auto-no-progress");
         return;
+    }
+    if (ArcholosMining(profile)) {
+        miningRun->site = site;
+        miningRun->before = *progress;
     }
     handoff.Confirm();
     TraceChoice("auto-progress", self);
@@ -889,13 +1037,15 @@ void SubmitChoice(zCViewDialogChoice& choice, int row);
 
 void AdvanceMining(zCViewDialogChoice& choice) {
     const auto mine = CurrentMining(choice);
-    const auto counters = ReadMiningCounters(*miningRun->profile);
-    if (!mine || mine->profile != miningRun->profile || !counters || player->GetInteractMob() != miningRun->mob
-        || mine->instance != miningRun->instance || mine->action != miningRun->action) {
+    const auto progress = ReadMiningProgress(*miningRun->profile);
+    if (!mine || mine->profile != miningRun->profile || !progress || player->GetInteractMob() != miningRun->mob
+        || mine->instance != miningRun->instance || mine->action != miningRun->action
+        || (ArcholosMiningActive() && (!DialogEnvironmentAvailable() || GameOwnsDialogue()
+            || !miningRun->site || *progress != miningRun->before))) {
         UseNativeUI("auto-view-not-verified");
         return;
     }
-    miningRun->before = *counters;
+    miningRun->before = *progress;
     SubmitChoice(choice, mine->row);
 }
 
@@ -916,6 +1066,10 @@ void __fastcall TrackManager(Manager* self, void* edx) {
     }
     SyncPointer();
     if (handoff.OwnsUI()) return;
+    if (ArcholosMiningActive() && (!DialogEnvironmentAvailable() || !ActiveChoiceSession())) {
+        UseNativeUI("auto-archolos-context-ended");
+        return;
+    }
     if (!HasFocus() && handoff.State() != ChoiceHandoff::Phase::NativeOnly) UseNativeUI("focus-loss");
     if (!ogame || ogame->GetGameWorld() != nativeWorld || player != nativePlayer
         || (self->Npc && self->Npc != nativeNpc)
@@ -1033,7 +1187,7 @@ void __fastcall BeginTrade(Manager* self, void* edx) {
 zCViewDialogChoice* suppressedChoice = nullptr;
 
 bool IsAutoChoiceView(const zCViewDraw* view) {
-    return !finalShutdown && miningRun && miningRun->accepted && manager && view == manager->DlgChoice && view != manager->DlgStatus
+    return !finalShutdown && miningRun && !ArcholosMiningActive() && miningRun->accepted && manager && view == manager->DlgChoice && view != manager->DlgStatus
         && (view == submittedView || view == boundView) && !loadDepth && ogame && player
         && player == nativePlayer && ogame->GetGameWorld() == nativeWorld
         && manager->Player == player && manager->Npc == player && manager->Mode == Manager::INFO_MGR_MODE_INFO
@@ -1311,6 +1465,10 @@ int __cdecl DispatchInput(int key) {
         lastPointer = ui ? ui->mouse.Position() : std::nullopt;
         keyboardHighlight = true;
     }
+    if (code == MOUSE_BUTTONRIGHT && ArcholosMiningActive()) {
+        UseNativeUI("auto-manual-right");
+        return TRUE;
+    }
     if (code == MOUSE_BUTTONRIGHT && ui
         && (ui->mouse.OwnsRightPress() || (ui->mouse.IsActive() && CanKeepPointer()))) return TRUE;
     if (code == MOUSE_BUTTONLEFT || code == MOUSE_WHEELUP || code == MOUSE_WHEELDOWN) {
@@ -1348,10 +1506,10 @@ void ClickChoice(zCViewDialogChoice& choice, Point point) {
     if (frame->panel.miningTab.Contains(point)) {
         const auto option = CurrentMining(choice);
         if (!option || miningRun) return;
-        const auto counters = ReadMiningCounters(*option->profile);
-        if (!counters) return;
+        const auto progress = ReadMiningProgress(*option->profile);
+        if (!progress) return;
         frame->hidden = true;
-        miningRun = MiningRun{option->profile, player->GetInteractMob(), option->instance, option->action, *counters};
+        miningRun = MiningRun{option->profile, player->GetInteractMob(), option->instance, option->action, *progress, {}};
         SubmitChoice(choice, option->row);
         return;
     }
@@ -1363,8 +1521,12 @@ void ClickChoice(zCViewDialogChoice& choice, Point point) {
 }
 
 void RelaySpeechSkip() {
-    if (!ui || !ui->mouse.TakeRightPress() || !CanKeepPointer() || !ActiveNpcSpeechSession()
-        || player->GetTalkingWith() != manager->Npc || !gameMan) return;
+    if (!ui || !ui->mouse.TakeRightPress()) return;
+    if (ArcholosMiningActive()) {
+        UseNativeUI("auto-manual-right");
+        return;
+    }
+    if (!CanKeepPointer() || !ActiveNpcSpeechSession() || player->GetTalkingWith() != manager->Npc || !gameMan) return;
     auto* choice = manager->DlgChoice;
     if (choice && HasRows(*choice) && ReadyToChoose(*choice)) return;
 
@@ -1402,6 +1564,10 @@ void __cdecl PollChoice() {
     if (!ui || !ui->mouse.IsActive()) return;
     const auto actions = ui->mouse.Take();
     auto* choice = manager ? manager->DlgChoice : nullptr;
+    if (actions.click && ArcholosMiningActive()) {
+        UseNativeUI("auto-manual-click");
+        return;
+    }
     if (!CurrentFrame(choice)) return;
     // Resolve the click against the last painted frame, before applying wheel movement.
     if (actions.click) {
