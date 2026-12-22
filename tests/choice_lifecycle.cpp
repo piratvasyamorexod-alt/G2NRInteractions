@@ -238,7 +238,7 @@ struct oCNpc{
 } hero,npc;
 oCNpc* player=&hero;
 struct oCInfo {
-    struct {zSTRING description; int information=0;} pd;
+    struct {zSTRING description; int information=0, nr=0;} pd;
     int instance=0;
     zSTRING& GetText(){return pd.description;}
     void Info(){}
@@ -1385,6 +1385,16 @@ int main(int argc, char** argv) {
         installPreviewFunction("CRAFTINGVIEW_RESET");
         var("MOBSI_POTIONALCHEMY",4,true);
         var("MOBSI_COOKING",44,true);
+        var("MOBSI_SMITHWEAPON",8,true);
+        var("MOBSI_BOWMAKING",39,true);
+        var("MOBSI_SCROLL_WRITING",43,true);
+        var("COOKINGMEALS_MODE",0);
+        for (const char* name : {"POTIONALCHEMY_INSTANCE", "SCROLL_WRITING_INSTANCE", "COOKINGMEALS_INSTANCE",
+                "BOWMAKING_INSTANCE", "SMITHWEAPON_INSTANCE"}) var(name,-1,true);
+        parser->ids["PC_COOKMEAL"]=10101;
+        parser->ids["PC_COOKINGMEAL_BACK"]=10102;
+        parser->ids["PC_COOKMEAT"]=10103;
+        parser->ids["PC_COOKINGPREFS"]=10104;
         var("MOBSI_GARDENPLANTS_01",52,true);
         var("MOBSI_PRAYSHRINE",5,true);
         parser->ids["DIA_ODGAR_IHAVEWEAPON"]=10005;
@@ -1429,6 +1439,60 @@ int main(int argc, char** argv) {
         nativeManager.Npc=&hero;
         hero.mob=&vein;
         nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
+        nativeManager.Info=nullptr;
+        // Standard station roots use the custom UI even before the player's
+        // first highlight; examine a snapshot of all native rows, not their words.
+        for (const int production : {44,4,8,39,43}) {
+            var("PLAYER_MOBSI_PRODUCTION",production);
+            CollectOptions(&nativeManager,nullptr);
+            Render();
+            assert(frame && frame->interactive && PointerActive());
+        }
+        var("PLAYER_MOBSI_PRODUCTION",44);
+        nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;
+        nativeManager.Info=&preview;
+        preview.pd.nr=0;
+        for (const int info : {10101,10102,10103,10104}) {
+            preview.instance=info;
+            Render();
+            assert(frame && frame->interactive && PointerActive());
+        }
+        assert(!GameOwnsDialogue());
+        var("COOKINGMEALS_INSTANCE",900,true);
+        checkNative(); // Do not take away the selected recipe or amount preview.
+        var("COOKINGMEALS_INSTANCE",-1,true);
+        var("COOKINGMEALS_MODE",1);
+        checkNative(); // Category selection is opening the native recipe list.
+        var("COOKINGMEALS_MODE",0);
+        preview.instance=123456;
+        checkNative(); // Unrecognized choice menu at the station.
+        preview.instance=10101;
+        preview.pd.nr=10217;
+        checkNative(); // Even known IDs must not claim a recipe-info quantity list.
+        nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
+        nativeManager.Info=nullptr;
+
+        for (const auto& [production,recipe] : {std::pair{44,10200},std::pair{4,10132},
+                std::pair{8,10000},std::pair{39,20199},std::pair{43,10347}}) {
+            var("PLAYER_MOBSI_PRODUCTION",production);
+            options[1].pd.nr=recipe;
+            options[2].pd.nr=1; // Low-numbered Back still belongs to the native recipe list.
+            CollectOptions(&nativeManager,nullptr);
+            View().Select(2);
+            var("CRAFTINGVIEW_ISOPEN",0,true);
+            checkNative();
+            options[1].pd.nr=0;
+            CollectOptions(&nativeManager,nullptr);
+            Render(); // Rebuilt plain categories after Back: custom pointer is reacquired.
+            assert(frame && frame->interactive && PointerActive());
+        }
+        var("PLAYER_MOBSI_PRODUCTION",44);
+        bindings.pop_back();
+        checkNative(); // Unpaired row: leave control with native.
+        CollectOptions(&nativeManager,nullptr);
+        ++choiceGeneration;
+        checkNative(); // Old snapshot after a mode change cannot prove plain choices.
+        options[2].pd.nr=0;
         nativeManager.Info=nullptr;
         for (const auto& [mode,production] : {std::pair{0,4},std::pair{0,44},std::pair{3,44},
                  std::pair{5,52},std::pair{6,5}}) {

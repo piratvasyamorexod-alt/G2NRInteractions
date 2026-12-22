@@ -131,9 +131,10 @@ const oCMobInter* nativeMob = nullptr;
 std::optional<Point> lastPointer;
 bool keyboardHighlight = true;
 
-struct Binding { int row, instance, action; std::string text; };
+struct Binding { int row, instance, action, order; std::string text; };
 std::vector<Binding> bindings;
 const zCViewDialogChoice* boundView = nullptr;
+unsigned long boundInfoGeneration = 0;
 Manager* collector = nullptr;
 const oCInfo* pendingInfo = nullptr;
 
@@ -295,6 +296,48 @@ bool HasCraftingViewScripts() {
     return true;
 }
 
+bool ArcholosRecipeInfo(int order) {
+    // CRAFTINGVIEW_UPDATE's INFO branch dispatches these exact C_INFO.nr
+    // ranges to the game's recipe tables (including the separate bow table).
+    return (order >= 10000 && order < 10900) || (order >= 20000 && order < 20200);
+}
+
+bool ArcholosCraftingInfosNeedNative() {
+    const auto* view = manager->DlgChoice;
+    // Do not infer the contents from the highlighted row, text language,
+    // station alone, or a stale/partial capture. Native if uncertain.
+    if (!view || collector || boundView != view || boundInfoGeneration != choiceGeneration
+        || view->Choices <= 0 || view->ListTextLines.GetNumInList() != view->Choices
+        || bindings.size() != static_cast<std::size_t>(view->Choices)) return true;
+
+    for (int i = 0; i < view->Choices; ++i) {
+        const auto& binding = bindings[i];
+        const auto* line = view->ListTextLines[i];
+        if (!line || binding.row != i || binding.text != line->Text.ToChar()
+            || ArcholosRecipeInfo(binding.order)) return true;
+    }
+    return false;
+}
+
+bool ArcholosPlainCookingChoices(bool cooking, bool alchemy) {
+    if ((!cooking && !alchemy) || !manager->Info || ArcholosRecipeInfo(manager->Info->pd.nr)) return false;
+    const int info = manager->Info->instance;
+    // These are plain category/settings/frying lists, not the recipe choices
+    // or quantity screen. Match native instance IDs, not translated labels.
+    const bool plain = (cooking && (ScriptInstance(info, "PC_COOKMEAL")
+        || ScriptInstance(info, "PC_COOKINGMEAL_BACK") || ScriptInstance(info, "PC_COOKMEAT")))
+        || ScriptInstance(info, "PC_COOKINGPREFS");
+    if (!plain || (cooking && ScriptInt("COOKINGMEALS_MODE", false) != 0)) return false;
+
+    // The game's CHOICE preview checks these in order, even at another
+    // station. A live or unrecognized recipe selection must keep native input.
+    for (const char* instance : {"POTIONALCHEMY_INSTANCE", "SCROLL_WRITING_INSTANCE",
+           "COOKINGMEALS_INSTANCE", "BOWMAKING_INSTANCE", "SMITHWEAPON_INSTANCE"}) {
+        if (ScriptInt(instance, true) != -1) return false;
+    }
+    return true;
+}
+
 bool ArcholosPreviewOwnsList() {
     // The preview may be hidden on entry or while "Back" is selected.
     // Scope ownership to the native menu, not to visibility of its preview.
@@ -304,10 +347,18 @@ bool ArcholosPreviewOwnsList() {
         if (!player->GetInteractMob()) return false;
         const auto production = ScriptInt("PLAYER_MOBSI_PRODUCTION", false);
         if (!production || *production == 0) return false;
+        const bool cooking = ScriptInt("MOBSI_COOKING", true) == production;
+        const bool alchemy = ScriptInt("MOBSI_POTIONALCHEMY", true) == production;
+        if (*mode == 0) {
+            if (!(cooking || alchemy || ScriptInt("MOBSI_SMITHWEAPON", true) == production
+                || ScriptInt("MOBSI_BOWMAKING", true) == production
+                || ScriptInt("MOBSI_SCROLL_WRITING", true) == production)) return false;
+            if (manager->Mode == Manager::INFO_MGR_MODE_INFO) return ArcholosCraftingInfosNeedNative();
+            return !ArcholosPlainCookingChoices(cooking, alchemy);
+        }
         struct Station { int mode; const char* production; };
         constexpr Station stations[]{
-            {0, "MOBSI_SMITHWEAPON"}, {0, "MOBSI_POTIONALCHEMY"}, {0, "MOBSI_BOWMAKING"},
-            {0, "MOBSI_SCROLL_WRITING"}, {0, "MOBSI_COOKING"}, {3, "MOBSI_COOKING"},
+            {3, "MOBSI_COOKING"},
             {5, "MOBSI_GARDENPLANTS_01"}, {5, "MOBSI_GARDENPLANTS_02"}, {5, "MOBSI_GARDENPLANTS_03"},
             {5, "MOBSI_GARDENPLANTS_04"}, {5, "MOBSI_GARDENPLANTS_05"}, {5, "MOBSI_GARDENPLANTS_06"},
             {5, "MOBSI_GARDENPLANTS_07"},
@@ -963,7 +1014,7 @@ void __fastcall CollectOptions(Manager* self, void* edx) {
     CollectHook(self, edx);
     if (finalShutdown) return;
     boundView = self->DlgChoice;
-    ++choiceGeneration;
+    boundInfoGeneration = ++choiceGeneration;
     pendingInfo = nullptr;
     collector = nullptr;
 }
@@ -995,7 +1046,7 @@ void __fastcall AddOption(zCViewDialogChoice* view, zSTRING& text, int value) {
     AddOptionHook(view, text, value);
     if (!finalShutdown && match && view->Choices == row + 1 && view->ListTextLines.GetNumInList() == view->Choices) {
         if (const auto* line = view->ListTextLines[row])
-            bindings.push_back({row, info->instance, info->pd.information, line->Text.ToChar()});
+            bindings.push_back({row, info->instance, info->pd.information, info->pd.nr, line->Text.ToChar()});
     }
 }
 
