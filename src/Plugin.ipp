@@ -518,6 +518,34 @@ bool ArcholosPreviewOwnsList() {
     });
 }
 
+bool VerifiedShipTrialog() {
+    // These are normal C_INFO trialogs beneath the Q101 rail camera, not
+    // window replacement dialogs. The later split-screen ship sequence
+    // and all other camera modes keep their native presentation.
+    if (!player || !ActiveNpcSpeechSession() || !manager->Info || player->GetInteractMob()
+        || !HasArcholosDialogueScripts() || !ScriptInstance(manager->Npc->GetInstance(), "PIR_2_CAPTAIN")
+        || zCCSCamera::playing <= 0 || ScriptInt("ISINCAMERA", false) != 1
+        || ScriptInt("CURRENTTRIGGEREDCAMERAPTR", false).value_or(0) == 0
+        || ScriptInt("ISINFINALBOARDS", false) != 0 || ScriptInt("Q306_FUNERAL_HACKCAMERASYSTEM", false) != 0
+        || ScriptInt("INFOMANAGERANSWERPOSSIBLE", false) != 0 || ScriptInt("INFOMANAGERANSWERMODE", false) != 0
+        || ScriptInt("CRAFTINGVIEW_ISOPEN", true) != 0) return false;
+
+    const auto world = ScriptInt("ARCHOLOS_ZEN", true);
+    if (!world || world != ScriptInt("CURRENTLEVEL", false)) return false;
+    const auto phase = ScriptInt("Q101_CAPTAIN_CUTSCENEENABLE", false);
+    struct Trialog { int phase; const char* info; Fingerprint action; };
+    static constexpr Trialog trialogs[]{
+        {2, "TRIA_CAPTAIN_Q101_JORNTRIALOG", {"TRIA_CAPTAIN_Q101_JORNTRIALOG_INFO", 6079596, 241, 0x3d79bc74u}},
+        {4, "TRIA_CAPTAIN_Q101_TIMOTRIALOG", {"TRIA_CAPTAIN_Q101_TIMOTRIALOG_INFO", 6080497, 656, 0x06e3be39u}}
+    };
+    constexpr Fingerprint hook{"ZCVIEW__DIALOGMESSAGECXY_HOOK", 189213, 278, 0x2ebfb1c1u};
+    for (const auto& scene : trialogs)
+        if (phase == scene.phase && ScriptInstance(manager->Info->instance, scene.info)
+            && ScriptInstance(manager->Info->pd.information, scene.action.symbol))
+            return MatchesScript(scene.action) && MatchesScript(hook);
+    return false;
+}
+
 bool GameOwnsDialogue() {
     if (finalShutdown || loadDepth || !player || !HasArcholosDialogueScripts()) return false;
     // The scenario may redirect ambient messages to the ordinary conversation view.
@@ -1005,7 +1033,7 @@ void PaintCursor(Visuals& view, Point point) {
     sprite.Blit();
 }
 
-void PaintChoice(Visuals& view, const Frame& current, zCFont* font, float scale) {
+void PaintChoice(Visuals& view, const Frame& current, zCFont* font, float scale, bool nativeOnly = false) {
     const auto& panel = current.panel;
     const auto box = panel.frame;
     view.zoom = {box, scale};
@@ -1014,7 +1042,8 @@ void PaintChoice(Visuals& view, const Frame& current, zCFont* font, float scale)
         lastPointer = point;
         keyboardHighlight = !point;
     }
-    const auto highlight = current.interactive ? panel.Highlight(point, keyboardHighlight, current.selected) : ChoiceHighlight{};
+    const auto highlight = nativeOnly ? ChoiceHighlight{current.selected}
+        : current.interactive ? panel.Highlight(point, keyboardHighlight, current.selected) : ChoiceHighlight{};
 
     const auto alpha = zrenderer->GetAlphaBlendSource();
     zrenderer->SetAlphaBlendSource(zRND_ALPHA_SOURCE_MATERIAL);
@@ -1485,10 +1514,49 @@ void __fastcall PaintNativeText(zCViewDialogChoice* self, void* edx) {
 }
 
 template<class DrawNative>
+bool DrawShipChoices(zCViewDialogChoice& choice, DrawNative native) {
+    if (&choice == suppressedChoice || !DialogEnvironmentAvailable() || !VerifiedShipTrialog()
+        || manager->Mode != Manager::INFO_MGR_MODE_CHOICE || manager->DlgStatus == &choice
+        || !choice.ViewParent || choice.TimeOpen > 0 || choice.TimeClose > 0
+        || !HasRows(choice) || !ReadyToChoose(choice)) return false;
+
+    // This frame is deliberately not stored in the input adapter's frame or
+    // pointer session. The original C_INFO and highlighted index own every
+    // navigation and confirmation, including ZGamePad and keyboard.
+    Frame visual;
+    visual.width = screen->psizex;
+    visual.height = screen->psizey;
+    visual.selected = choice.ChoiceSelected;
+    visual.font = choice.ViewFont.Font;
+    if (visual.selected < 0 || visual.selected >= choice.Choices) return false;
+    for (int i = 0; i < choice.Choices; ++i) {
+        const auto* row = choice.ListTextLines[i];
+        if (!row || row->Text.Length() > 1024) return false;
+        visual.choices.emplace_back(row->Text.ToChar());
+    }
+    const auto measure = [&](std::string_view text) {
+        return visual.font->GetFontX(zSTRING(std::string(text).c_str()));
+    };
+    auto panel = BuildPanel(visual.width, visual.height, visual.font->GetFontY(),
+                            visual.choices, -1, measure, SubtitleCeiling());
+    auto* visuals = panel ? EnsureVisuals() : nullptr;
+    if (!visuals || !visuals->color.backTex) return false;
+    visual.panel = std::move(*panel);
+    visual.panel.Follow(visual.selected);
+
+    const auto previous = std::exchange(suppressedChoice, &choice);
+    native(); // Keep native view state, animations and callback registrations.
+    suppressedChoice = finalShutdown ? nullptr : previous;
+    if (!finalShutdown && manager && manager->DlgChoice == &choice && ui && ui->visuals.get() == visuals)
+        PaintChoice(*visuals, visual, visual.font, 1.0f, true);
+    return true;
+}
+
+template<class DrawNative>
 void DrawChoicePass(zCViewDraw* self, DrawNative native) {
     auto* choice = !finalShutdown && manager ? manager->DlgChoice : nullptr;
     if (choice && self == choice && YieldScriptDialogue()) {
-        native();
+        if (!DrawShipChoices(*choice, native)) native();
         return;
     }
     const bool behindStats = choice && self == choice && ChoiceBehindStats(choice);
@@ -1649,7 +1717,12 @@ void __fastcall PaintSpeechFrame(zCView*, void*);
 auto SpeechFrameHook = Union::CreateHook(SIGNATURE_OF(&zCView::Blit),
     &PaintSpeechFrame, Union::HookType::Hook_Detours);
 void __fastcall PaintSpeechFrame(zCView* self, void* edx) {
-    if (IsSpeechView(self) && self->owner && self->backTex) {
+    const bool shipSkin = !finalShutdown && !loadDepth && ogame && screen && zrenderer
+        && self == ogame->array_view[oCGame::GAME_VIEW_CONVERSATION] && self->owner == screen
+        && VerifiedShipTrialog();
+    // In the scripted trialog the native hook owns text, names, colours,
+    // font, placement and timing. Apply the skin to its actual view only.
+    if ((shipSkin || IsSpeechView(self)) && self->owner && self->backTex) {
         if (auto* view = EnsureVisuals(); view && view->speech.backTex) {
             auto* background = std::exchange(self->backTex, view->speech.backTex);
             auto* font = self->font;

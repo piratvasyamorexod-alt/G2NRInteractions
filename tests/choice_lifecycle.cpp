@@ -1794,6 +1794,79 @@ fingerprint(recipeScripts[3],{1,195,83,83,71});
         assert(SupportsDialogueText(russian,cyrillic.ToChar()));
         PrepareSpeech(&conversation,nullptr,cyrillic,cyrillic,8.0f,nativeInk);
         assert(nativeSpeechFont->height==47 && conversation.px1>50 && nativeSpeechInk!=nativeInk.dword);
+
+        // Source-shaped ship trialogs: presentation only, including the
+        // actual speaking view reached by Archolos' own noise redirection.
+        parser->stack={recipeCode.data(),static_cast<int>(recipeCode.size())};
+        fingerprint({"TRIA_CAPTAIN_Q101_JORNTRIALOG_INFO",6079596,241,0x3d79bc74u},{2,51,46,37,255});
+        fingerprint({"TRIA_CAPTAIN_Q101_TIMOTRIALOG_INFO",6080497,656,0x06e3be39u},{0,160,216,186,94});
+        fingerprint({"ZCVIEW__DIALOGMESSAGECXY_HOOK",189213,278,0x2ebfb1c1u},{0,20,146,59,43});
+        parser->ids["PIR_2_CAPTAIN"]=601;
+        parser->ids["TRIA_CAPTAIN_Q101_JORNTRIALOG"]=602;
+        parser->ids["TRIA_CAPTAIN_Q101_TIMOTRIALOG"]=603;
+        parser->ids["TRIA_CAPTAIN_Q101_JORNTRIALOG_INFO"]=604;
+        parser->ids["TRIA_CAPTAIN_Q101_TIMOTRIALOG_INFO"]=605;
+        var("ISINCAMERA",1);
+        var("ISINFINALBOARDS",0);
+        var("Q306_FUNERAL_HACKCAMERASYSTEM",0);
+        var("CURRENTTRIGGEREDCAMERAPTR",0x456789); // identity only; must not dereference.
+        var("ARCHOLOS_ZEN",5,true);
+        var("CURRENTLEVEL",5);
+        var("CRAFTINGVIEW_ISOPEN",0,true);
+        var("INFOMANAGERANSWERPOSSIBLE",0);
+        var("INFOMANAGERANSWERMODE",0);
+        zCCSCamera::playing=1;
+        nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;
+        nativeManager.Info=&preview;
+        npc.instance=601;
+        for (const int which : {0,1}) {
+            var("Q101_CAPTAIN_CUTSCENEENABLE",2+which*2);
+            preview.instance=602+which;
+            preview.pd.information=604+which;
+            View().Select(1);
+            const auto timeOpen=View().TimeOpen, timeClose=View().TimeClose;
+            const int cmdBefore=nativeHandlers, arrowsBefore=nativeArrows;
+            Render();
+            assert(VerifiedShipTrialog() && !frame && !PointerActive() && input.enabled);
+            assert(!drawnBoxes.empty() && std::find(drawnLabels.begin(),drawnLabels.end(),lines[0].Text.text)
+                != drawnLabels.end());
+            assert(View().ChoiceSelected==1 && View().TimeOpen==timeOpen && View().TimeClose==timeClose);
+            DispatchInput(KEY_UP);
+            assert(nativeArrows==arrowsBefore+1 && View().ChoiceSelected==0 && !PointerActive());
+            DispatchInput(KEY_RETURN);
+            assert(nativeHandlers==cmdBefore+1 && View().confirmedKey==KEY_RETURN);
+            View().IsDone=0;
+            PrepareSpeech(&conversation,nullptr,cyrillic,cyrillic,8.0f,nativeInk);
+            assert(nativeSpeechFont==&russian && nativeSpeechInk==nativeInk.dword && conversation.vsizex==8192);
+            PaintSpeechFrame(&conversation,nullptr);
+            assert(nativeSpeechTexture==speechSkinLoaded && conversation.backTex==&conversation);
+        }
+        var("ISINFINALBOARDS",1);
+        checkNative();
+        PaintSpeechFrame(&conversation,nullptr);
+        assert(nativeSpeechTexture==&conversation);
+        var("ISINFINALBOARDS",0);
+        var("Q306_FUNERAL_HACKCAMERASYSTEM",1);
+        checkNative();
+        var("Q306_FUNERAL_HACKCAMERASYSTEM",0);
+        preview.instance=999;
+        checkNative();
+        preview.instance=603;
+        zCCSCamera::playing=0; // A stale tracked pointer and flags are not running playback.
+        checkNative();
+        zCCSCamera::playing=1;
+        var("INFOMANAGERANSWERPOSSIBLE",1);
+        checkNative();
+        var("INFOMANAGERANSWERPOSSIBLE",0);
+        recipeCode[6080497]^=1;
+        checkNative();
+        recipeCode[6080497]^=1;
+        parser->stack=previousStack;
+        zCCSCamera::playing=0;
+        var("CURRENTTRIGGEREDCAMERAPTR",0);
+        npc.instance=-1;
+        nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
+        nativeManager.Info=nullptr;
         var("ISINCAMERA",1);
         checkNative();
         PrepareSpeech(&conversation,nullptr,cyrillic,cyrillic,8.0f,nativeInk);

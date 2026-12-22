@@ -71,3 +71,5 @@
 На Windows запустите `Build-Windows.ps1`. Результат — `release/G2NRInteractions.vdf`. CI собирает пакет и выполняет переносимый стенд. Стенд с имитацией движка и сверка скриптов не заменяют запуск игры. Проверка с G2NRinventory также требует запуска обоих VDF в игре.
 
 Archolos 2.0.1 recipe lists can use the custom rows under the native ingredients/properties panel at supported resolutions. The original card, item render, quantities and native tab keys are unchanged. Hover selects but does not confirm; a physical left click uses the native choice action. Plain Adanos prayer has custom rows, while scripted vows and equipment previews remain native. Right-click speech now goes through the stock cancel callback used by Esc, not a separate message or voice stop.
+
+Archolos 2.0.1: the ship captain’s verified trialogs with Jorn and Timo use the custom choice rows and spoken-dialogue background during native camera playback. Only painting changes: the original list retains its input, selection, confirmation and camera, and the original spoken text keeps its native positioning, colours and timings. Other cutscenes keep their existing behavior.
