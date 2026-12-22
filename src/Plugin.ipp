@@ -104,6 +104,7 @@ std::optional<Frame> frame;
 struct SpeechBounds {
     zCView* view;
     Box native, styled;
+    std::array<int, 4> nativePadding, styledPadding;
 };
 std::optional<SpeechBounds> speechBounds;
 struct PointerSession {
@@ -253,6 +254,67 @@ bool ActiveNpcSpeechSession() {
         && (StandardChoiceMode() || manager->Mode == Manager::INFO_MGR_MODE_IMPORTANT);
 }
 
+bool HasArcholosDialogueScripts() {
+    auto* entry = parser ? parser->GetSymbol(zSTRING("ZCVIEWDIALOGCHOICE__HANDLEEVENT_HOOK")) : nullptr;
+    return entry && entry->type == zPAR_TYPE_FUNC && entry->HasFlag(zPAR_FLAG_CONST)
+        && !entry->HasFlag(zPAR_FLAG_CLASSVAR) && ScriptInt("DIALOG_ANSWER_NR", true).has_value();
+}
+
+bool ArcholosScene() {
+    return ScriptInt("ISINCAMERA", false).value_or(0) != 0
+        || ScriptInt("ISINFINALBOARDS", false).value_or(0) != 0;
+}
+
+bool ScriptInstance(int actual, const char* name) {
+    return actual >= 0 && parser->GetIndex(zSTRING(name)) == actual;
+}
+
+bool GameOwnsDialogue() {
+    if (finalShutdown || loadDepth || !player || !HasArcholosDialogueScripts()) return false;
+    // The scenario may redirect ambient messages to the ordinary conversation view.
+    if (ArcholosScene()) return true;
+    if (!ActiveChoiceSession()) return false;
+
+    // The native handler uses the real click/confirm to enter text mode and
+    // consumes the keyboard while typing. Do not send a simulated Enter there.
+    if (ScriptInt("INFOMANAGERANSWERPOSSIBLE", false).value_or(0)
+        || ScriptInt("INFOMANAGERANSWERMODE", false).value_or(0)) return true;
+
+    // CraftingView is a native overlay driven by the engine's highlighted row.
+    // Its flag is declared const in Archolos but changed by the script show/hide.
+    if (ScriptInt("CRAFTINGVIEW_ISOPEN", true).value_or(0)) return true;
+    if (manager->Mode != Manager::INFO_MGR_MODE_CHOICE || !manager->Info) return false;
+
+    // These scripts preview the highlighted choice before confirmation. Our
+    // pointer highlights visually and selects only on click; use native input
+    // rather than jumping straight to commit while skipping a preview.
+    if (manager->Npc == player) {
+        const auto house = ScriptInt("MOBSI_HOUSE_CRAFT", true);
+        return house && house == ScriptInt("PLAYER_MOBSI_PRODUCTION", false);
+    }
+    const int npc = manager->Npc->GetInstance();
+    if (ScriptInstance(npc, "VLK_13998_TICKTACKTOEGAME") || ScriptInstance(npc, "VLK_13997_TICKTACKTOEGAME")
+        || (ScriptInstance(npc, "VLK_6284_FIGARO")
+            && ScriptInstance(manager->Info->instance, "DIA_FIGARO_USEBARBER"))) return true;
+    const auto level = ScriptInt("ARCHOLOS_VOLFZACKE_ZEN", true);
+    const auto warrior = ScriptInt("NPC_VOLFZACK_IAMWARRIOR", true);
+    return level && warrior && *warrior != 0 && level == ScriptInt("CURRENTLEVEL", false)
+        && (manager->Npc->aiscriptvars[74] & *warrior) == *warrior;
+}
+
+bool YieldScriptDialogue() {
+    if (!GameOwnsDialogue()) return false;
+    if (frame || pointerSession || miningRun || !handoff.OwnsUI() || (ui && ui->mouse.IsActive())) {
+        TraceChoice("script-dialogue-native", manager);
+        miningRun.reset();
+        ResetHandoff();
+        DropFrame();
+        pointerSession.reset();
+        ReleasePointer();
+    }
+    return true;
+}
+
 UiResources* EnsureUi() {
     if (finalShutdown || loadDepth || !ogame || !screen || !zrenderer) return nullptr;
     if (!ui) ui = new UiResources;
@@ -271,7 +333,8 @@ bool DialogEnvironmentAvailable() {
         && HasFocus() && !ogame->IsOnPause() && !OtherUiOwnsInput();
 }
 bool DialogInputAvailable() {
-    return handoff.State() != ChoiceHandoff::Phase::NativeOnly && DialogEnvironmentAvailable();
+    return handoff.State() != ChoiceHandoff::Phase::NativeOnly && DialogEnvironmentAvailable()
+        && !GameOwnsDialogue();
 }
 
 bool ChoiceContext(const zCViewDialogChoice* choice) {
@@ -315,15 +378,23 @@ bool RealNpcDialogue() {
 
 bool SupportsDialogueText(zCFont& original, std::string_view text) {
     const bool ascii = std::all_of(text.begin(), text.end(), [](unsigned char ch) { return ch < 0x80; });
-    if (ascii || GetACP() == 1251) return true;
+    if (ascii) return true;
 
-    // The Russian Odyssey font can be active with a non-Cyrillic Windows locale.
-    constexpr unsigned char sample[]{0xA8, 0xB8, 0xC0, 0xC6, 0xD8, 0xE0, 0xE6, 0xFF};
-    constexpr int odysseyWidths[]{0, 0, 8, 13, 11, 8, 13, 9};
-    if (original.GetFontY() != 17) return false;
-    for (std::size_t i = 0; i < std::size(sample); ++i)
-        if (original.GetWidth(static_cast<char>(sample[i])) != odysseyWidths[i]) return false;
-    return true;
+    constexpr std::array<unsigned char, 8> sample{0xA8, 0xB8, 0xC0, 0xC6, 0xD8, 0xE0, 0xE6, 0xFF};
+    const auto matches = [&](const std::array<int, 8>& widths) {
+        for (std::size_t i = 0; i < sample.size(); ++i)
+            if (original.GetWidth(static_cast<char>(sample[i])) != widths[i]) return false;
+        return true;
+    };
+    const int h = original.GetFontY();
+    if (HasArcholosDialogueScripts()) {
+        // Measured from the RU packs' FNT tables. The OS locale alone cannot
+        // distinguish Polish/Western game glyphs from CP1251 in this build.
+        return ((h == 17 || h == 18) && matches({11, 10, 14, 15, 14, 10, 15, 9}))
+            || (h == 18 && matches({10, 9, 10, 15, 16, 8, 13, 9}));
+    }
+    // Preserve the established behavior for Russian Gothic and Odyssee.
+    return GetACP() == 1251 || (h == 17 && matches({0, 0, 8, 13, 11, 8, 13, 9}));
 }
 
 int DialogueFontLimit(bool speech) {
@@ -365,6 +436,7 @@ bool SuspendUnfocusedNpc() {
 }
 
 bool SyncPointer() {
+    if (YieldScriptDialogue()) return false;
     // An important NPC greeting may start before any choice view has been painted.
     // Scope early ownership to the ordinary conversation layer, not ambient or cutscene text.
     if (!pointerSession && DialogInputAvailable() && ActiveNpcSpeechSession()
@@ -1016,6 +1088,10 @@ void __fastcall PaintNativeText(zCViewDialogChoice* self, void* edx) {
 template<class DrawNative>
 void DrawChoicePass(zCViewDraw* self, DrawNative native) {
     auto* choice = !finalShutdown && manager ? manager->DlgChoice : nullptr;
+    if (choice && self == choice && YieldScriptDialogue()) {
+        native();
+        return;
+    }
     const bool behindStats = choice && self == choice && ChoiceBehindStats(choice);
     if (!choice || self != choice || suppressedChoice == choice || (!behindStats && !ChoiceContext(choice))
         || IsAutoChoiceView(choice)) {
@@ -1028,6 +1104,10 @@ void DrawChoicePass(zCViewDraw* self, DrawNative native) {
         ReleasePointer();
         if (frame) frame->scrollDelta = 0;
         const bool paint = HasRows(*choice) && PrepareChoice(*choice);
+        if (!paint) {
+            native();
+            return;
+        }
         const auto prior = std::exchange(suppressedChoice, choice);
         native();
         suppressedChoice = finalShutdown ? nullptr : prior;
@@ -1101,7 +1181,25 @@ void __fastcall BlitChoice(zCViewPrint* self, void* edx) {
 
 bool IsSpeechView(const zCView* view) {
     return !finalShutdown && !loadDepth && ogame && screen && zrenderer && player
-        && view == ogame->array_view[oCGame::GAME_VIEW_CONVERSATION] && ActiveNpcSpeechSession();
+        && view == ogame->array_view[oCGame::GAME_VIEW_CONVERSATION] && ActiveNpcSpeechSession()
+        && !(HasArcholosDialogueScripts() && ArcholosScene());
+}
+
+void RestoreSpeechLayout(zCView& view) {
+    if (!speechBounds || speechBounds->view != &view) return;
+    const auto previous = *speechBounds;
+    speechBounds.reset();
+    if (previous.styled == Box{view.vposx, view.vposy, view.vsizex, view.vsizey}) {
+        view.SetSize(previous.native.w, previous.native.h);
+        view.SetPos(previous.native.x, previous.native.y);
+    }
+    // Preserve any padding the engine has already reset for the next message.
+    if (previous.styledPadding == std::array{view.px1, view.py1, view.px2, view.py2}) {
+        view.px1 = previous.nativePadding[0];
+        view.py1 = previous.nativePadding[1];
+        view.px2 = previous.nativePadding[2];
+        view.py2 = previous.nativePadding[3];
+    }
 }
 
 void __fastcall PrepareSpeech(zCView*, void*, const zSTRING&, const zSTRING&, float, zCOLOR&);
@@ -1110,13 +1208,9 @@ auto PrepareSpeechHook = Union::CreateHook(SIGNATURE_OF(&zCView::PrintMessageCXY
 void __fastcall PrepareSpeech(zCView* self, void* edx, const zSTRING& speaker, const zSTRING& text,
                              float duration, zCOLOR& color) {
     if (ogame && screen && self->owner == screen && self == ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]) {
-        Box native{self->vposx, self->vposy, self->vsizex, self->vsizey};
-        if (speechBounds && speechBounds->view == self && speechBounds->styled == native) {
-            native = speechBounds->native;
-            self->SetSize(native.w, native.h);
-            self->SetPos(native.x, native.y);
-        }
-        speechBounds.reset();
+        RestoreSpeechLayout(*self);
+        const Box native{self->vposx, self->vposy, self->vsizex, self->vsizey};
+        const std::array nativePadding{self->px1, self->py1, self->px2, self->py2};
         if (IsSpeechView(self) && self->font && SupportsDialogueText(*self->font, speaker.ToChar())
             && SupportsDialogueText(*self->font, text.ToChar())) {
             std::optional<SpeechLayout> layout;
@@ -1131,11 +1225,12 @@ void __fastcall PrepareSpeech(zCView* self, void* edx, const zSTRING& speaker, c
                 const int top = std::clamp(self->pposy, layout->padding, height / 2 - layout->height + layout->padding);
                 self->SetSize(screen->anx(layout->width), screen->any(layout->height));
                 self->SetPos(screen->anx((width - layout->width) / 2), screen->any(top));
-                speechBounds = SpeechBounds{self, native, {self->vposx, self->vposy, self->vsizex, self->vsizey}};
                 self->px1 = self->anx(layout->padding);
                 self->px2 = 8192 - self->px1;
                 self->py1 = self->any(layout->padding);
                 self->py2 = 8192 - self->py1;
+                speechBounds = SpeechBounds{self, native, {self->vposx, self->vposy, self->vsizex, self->vsizey},
+                    nativePadding, {self->px1, self->py1, self->px2, self->py2}};
                 auto* original = std::exchange(self->font, font);
                 auto ink = Ink((color.dword & 0xFF000000) | (DialoguePaper & 0x00FFFFFF));
                 // After DialogMessageCXY opens the view, ZenGin wraps both the message and name
@@ -1204,7 +1299,7 @@ void __fastcall GameRender(oCGame* game, void* edx) {
 int __cdecl DispatchInput(int);
 auto InputHook = Union::CreateHook(reinterpret_cast<void*>(0x007A5590), &DispatchInput, Union::HookType::Hook_Detours);
 int __cdecl DispatchInput(int key) {
-    if (finalShutdown || StatsMenuActive()) return InputHook(key);
+    if (finalShutdown || YieldScriptDialogue() || StatsMenuActive()) return InputHook(key);
     const int code = key & 0x7fff;
     auto* choice = manager ? manager->DlgChoice : nullptr;
     if (key == KEY_ESCAPE && (frame || pointerSession || !handoff.OwnsUI())

@@ -105,9 +105,10 @@ struct zSTRING {
 struct zCOLOR {unsigned long dword;};
 struct zCFont{
     int height=17;
+    std::array<int, 256> widths{};
     int GetFontX(const zSTRING& value){return value.Length()*(height==17 ? 9 : height / 2);}
     int GetFontY(){return height;}
-    int GetWidth(char){return 0;}
+    int GetWidth(char code){return widths[static_cast<unsigned char>(code)];}
     void* GetFontTexture(){return this;}
 } font;
 struct FontManager{
@@ -227,6 +228,9 @@ struct oCMobInter {
 struct oCNpc{
     oCMobInter* mob{};
     oCNpc* talkingWith{};
+    int instance=-1;
+    int aiscriptvars[100]{};
+    int GetInstance(){return instance;}
     auto* GetInteractMob(){return mob;}
     auto* GetTalkingWith(){return talkingWith;}
     struct {bool open=false; bool IsOpen(){return open;}} inventory2;
@@ -1264,6 +1268,132 @@ int main(int argc, char** argv) {
     { const LoadScope load; assert(!PointerActive() && !pointerSession); }
     startNpc();
     NativeExit();
+
+    // Model Archolos 2.0.1's real script-owned choice modes. No queued overlay
+    // click can confirm a reply after ownership changes, even in the same list.
+    {
+        startNpc();
+        const auto var = [](const char* name, int value, bool constant = false) {
+            parser->symbols[name]={zPAR_TYPE_INT,1,value,constant ? zPAR_FLAG_CONST : 0,{}};
+        };
+        parser->symbols["ZCVIEWDIALOGCHOICE__HANDLEEVENT_HOOK"]={zPAR_TYPE_FUNC,0,0,zPAR_FLAG_CONST,{}};
+        var("DIALOG_ANSWER_NR",1337,true);
+        var("INFOMANAGERANSWERPOSSIBLE",0);
+        var("INFOMANAGERANSWERMODE",0);
+        var("CRAFTINGVIEW_ISOPEN",0,true);
+        var("ISINCAMERA",0);
+        var("ISINFINALBOARDS",0);
+        var("CURRENTLEVEL",0);
+        var("ARCHOLOS_VOLFZACKE_ZEN",11,true);
+        var("NPC_VOLFZACK_IAMWARRIOR",16,true);
+        var("MOBSI_HOUSE_CRAFT",28,true);
+        parser->ids["VLK_6284_FIGARO"]=10001;
+        parser->ids["DIA_FIGARO_USEBARBER"]=10002;
+        parser->ids["VLK_13998_TICKTACKTOEGAME"]=10003;
+        parser->ids["VLK_13997_TICKTACKTOEGAME"]=10004;
+        assert(HasArcholosDialogueScripts() && frame->interactive);
+        const auto click = frame->panel.Row(0);
+        auto* queuedMouse=InventoryMouse::MouseEvents::active;
+        queuedMouse->Inject({click.x+1,click.y+1});
+        const int beforeAnswer=nativeHandlers;
+        var("INFOMANAGERANSWERPOSSIBLE",1);
+        PollChoice();
+        assert(nativeHandlers==beforeAnswer && !frame && !PointerActive() && input.enabled);
+        queuedMouse->Release();
+        PollChoice();
+        const auto checkNative = [&] {
+            const int textures=nativeTextures, texts=nativeTexts;
+            Render();
+            assert(!frame && !PointerActive() && input.enabled);
+            assert(nativeTextures==textures+1 && nativeTexts==texts+1);
+        };
+        checkNative();
+        const int beforeLeft=nativeLeft, beforeRight=nativeRight, beforeEsc=nativeEsc;
+        DispatchInput(MOUSE_BUTTONLEFT);
+        DispatchInput(MOUSE_BUTTONRIGHT);
+        DispatchInput(KEY_ESCAPE);
+        assert(nativeLeft==beforeLeft+1 && nativeRight==beforeRight+1 && nativeEsc==beforeEsc+1);
+        assert(DispatchInput(KEY_RETURN)==1 && nativeHandlers==beforeAnswer+1);
+        View().IsDone=0;
+        var("INFOMANAGERANSWERPOSSIBLE",0);
+        var("INFOMANAGERANSWERMODE",1);
+        checkNative();
+        var("INFOMANAGERANSWERMODE",0);
+        Render(); PollChoice();
+        assert(frame && frame->interactive && PointerActive() && nativeHandlers==beforeAnswer+1);
+
+        var("CRAFTINGVIEW_ISOPEN",1,true);
+        checkNative();
+        var("CRAFTINGVIEW_ISOPEN",0,true);
+        Render();
+        assert(frame && frame->interactive);
+
+        oCInfo preview;
+        nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;
+        nativeManager.Info=&preview;
+        npc.instance=10001;
+        preview.instance=10002;
+        checkNative();
+        preview.instance=0;
+        Render();
+        assert(frame && frame->interactive); // Other Figaro dialogue stays supported.
+        for (const int minigameNpc : {10003,10004}) {
+            npc.instance=minigameNpc;
+            checkNative();
+        }
+        npc.instance=-1;
+        var("CURRENTLEVEL",11);
+        npc.aiscriptvars[74]=16;
+        checkNative();
+        npc.aiscriptvars[74]=0;
+        nativeManager.Npc=&hero;
+        var("PLAYER_MOBSI_PRODUCTION",28);
+        checkNative();
+        var("PLAYER_MOBSI_PRODUCTION",0);
+        nativeManager.Npc=&npc;
+        nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
+        nativeManager.Info=nullptr;
+        Render();
+        assert(frame && frame->interactive);
+
+        zCView conversation;
+        conversation.owner=screen;
+        conversation.backTex=&conversation;
+        zCFont russian{18};
+        constexpr std::array<unsigned char,8> sample{0xA8,0xB8,0xC0,0xC6,0xD8,0xE0,0xE6,0xFF};
+        constexpr std::array akella{11,10,14,15,14,10,15,9};
+        for (std::size_t i=0;i<sample.size();++i) russian.widths[sample[i]]=akella[i];
+        conversation.font=&russian;
+        ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]=&conversation;
+        const zSTRING cyrillic("\xCA\xEE\xED\xE5\xF6");
+        zCOLOR nativeInk{0xCCAABBCC};
+        codePage=1252;
+        assert(SupportsDialogueText(russian,cyrillic.ToChar()));
+        PrepareSpeech(&conversation,nullptr,cyrillic,cyrillic,8.0f,nativeInk);
+        assert(nativeSpeechFont->height==47 && conversation.px1>50 && nativeSpeechInk!=nativeInk.dword);
+        var("ISINCAMERA",1);
+        checkNative();
+        PrepareSpeech(&conversation,nullptr,cyrillic,cyrillic,8.0f,nativeInk);
+        assert(nativeSpeechFont==&russian && nativeSpeechInk==nativeInk.dword && conversation.vsizex==8192);
+        assert(conversation.px1==50 && conversation.py1==50 && conversation.px2==8142 && conversation.py2==8142);
+        PaintSpeechFrame(&conversation,nullptr);
+        assert(nativeSpeechTexture==&conversation);
+        var("ISINCAMERA",0);
+        var("ISINFINALBOARDS",1);
+        checkNative();
+        PaintSpeechFrame(&conversation,nullptr);
+        assert(nativeSpeechTexture==&conversation);
+        var("ISINFINALBOARDS",0);
+        codePage=1251;
+        zCFont unknown{18};
+        assert(!SupportsDialogueText(unknown,cyrillic.ToChar()));
+        assert(SupportsDialogueText(unknown,"Plain ASCII"));
+        ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]=nullptr;
+        Render();
+        assert(frame && frame->interactive);
+        parser->symbols.erase("ZCVIEWDIALOGCHOICE__HANDLEEVENT_HOOK");
+        NativeExit();
+    }
 
     // Distinct counters cover the first site and the reef end of each script table.
     const auto stockMineRow=options[1];
