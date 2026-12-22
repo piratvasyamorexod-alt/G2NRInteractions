@@ -1385,9 +1385,9 @@ int main(int argc, char** argv) {
         installPreviewFunction("CRAFTINGVIEW_RESET");
         var("MOBSI_POTIONALCHEMY",4,true);
         var("MOBSI_COOKING",44,true);
-        var("MOBSI_SMITHWEAPON",8,true);
-        var("MOBSI_BOWMAKING",39,true);
-        var("MOBSI_SCROLL_WRITING",43,true);
+        var("MOBSI_SMITHWEAPON",1,true);
+        var("MOBSI_BOWMAKING",20,true);
+        var("MOBSI_SCROLL_WRITING",25,true);
         var("COOKINGMEALS_MODE",0);
         for (const char* name : {"POTIONALCHEMY_INSTANCE", "SCROLL_WRITING_INSTANCE", "COOKINGMEALS_INSTANCE",
                 "BOWMAKING_INSTANCE", "SMITHWEAPON_INSTANCE"}) var(name,-1,true);
@@ -1442,7 +1442,8 @@ int main(int argc, char** argv) {
         nativeManager.Info=nullptr;
         // Standard station roots use the custom UI even before the player's
         // first highlight; examine a snapshot of all native rows, not their words.
-        for (const int production : {44,4,8,39,43}) {
+        var("CRAFTINGVIEW_DIALOGMODE",0);
+        for (const int production : {44,4,1,20,25}) {
             var("PLAYER_MOBSI_PRODUCTION",production);
             CollectOptions(&nativeManager,nullptr);
             Render();
@@ -1473,7 +1474,7 @@ int main(int argc, char** argv) {
         nativeManager.Info=nullptr;
 
         for (const auto& [production,recipe] : {std::pair{44,10200},std::pair{4,10132},
-                std::pair{8,10000},std::pair{39,20199},std::pair{43,10347}}) {
+                std::pair{1,10000},std::pair{20,20199},std::pair{25,10347}}) {
             var("PLAYER_MOBSI_PRODUCTION",production);
             options[1].pd.nr=recipe;
             options[2].pd.nr=1; // Low-numbered Back still belongs to the native recipe list.
