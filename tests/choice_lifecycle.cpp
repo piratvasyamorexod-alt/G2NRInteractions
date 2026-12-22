@@ -1373,7 +1373,88 @@ int main(int argc, char** argv) {
         Render();
         assert(frame && frame->interactive);
 
+        // Real Archolos preview lifecycle: recipes/wares can vanish on the
+        // Back row without ending that native menu or surrendering its input.
         oCInfo preview;
+        var("CRAFTINGVIEW_DIALOGMODE",0);
+        const auto installPreviewFunction = [](const char* name) {
+            parser->symbols[name]={zPAR_TYPE_FUNC,0,0,zPAR_FLAG_CONST,{}};
+        };
+        installPreviewFunction("CRAFTINGVIEW_UPDATE");
+        installPreviewFunction("CRAFTINGVIEW_RESET");
+        var("MOBSI_POTIONALCHEMY",4,true);
+        var("MOBSI_COOKING",44,true);
+        var("MOBSI_GARDENPLANTS_01",52,true);
+        var("MOBSI_PRAYSHRINE",5,true);
+        parser->ids["DIA_ODGAR_IHAVEWEAPON"]=10005;
+        parser->ids["DIA_NOB_SELLMEALS"]=10006;
+        parser->ids["DIA_BORIS_TRADE_ANIMALSKIN"]=10007;
+        parser->ids["DIA_HERSHLIK_IHAVEPOTION"]=10008;
+        nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;
+        nativeManager.Info=&preview;
+        const auto heldChoice = frame->panel.Row(0);
+        auto* heldMouse = InventoryMouse::MouseEvents::active;
+        heldMouse->Inject({heldChoice.x+1,heldChoice.y+1});
+        const int beforePreview=nativeHandlers;
+        preview.instance=10005;
+        var("CRAFTINGVIEW_DIALOGMODE",1);
+        PollChoice();
+        assert(nativeHandlers==beforePreview && !PointerActive());
+        heldMouse->Release();
+        PollChoice();
+        checkNative(); // Before the first preview.
+        var("CRAFTINGVIEW_ISOPEN",1,true);
+        checkNative();
+        var("CRAFTINGVIEW_ISOPEN",0,true);
+        View().Select(1); // Back row closes preview, but is still inside the native list.
+        const int arrowsBeforePreview=nativeArrows;
+        assert(DispatchInput(KEY_UP)==0 && nativeArrows==arrowsBeforePreview+1 && View().ChoiceSelected==0);
+        checkNative();
+        for (const auto& [mode,instance] : {std::pair{2,10006},std::pair{4,10007},std::pair{5,10008}}) {
+            var("CRAFTINGVIEW_DIALOGMODE",mode);
+            preview.instance=instance;
+            checkNative();
+        }
+        preview.instance=0; // A stale flag does not claim another NPC menu.
+        Render();
+        assert(frame && frame->interactive && PointerActive());
+        var("CRAFTINGVIEW_DIALOGMODE",1);
+        preview.instance=10005;
+        parser->symbols.erase("CRAFTINGVIEW_RESET");
+        Render();
+        assert(frame && frame->interactive && PointerActive()); // Incomplete capability.
+        installPreviewFunction("CRAFTINGVIEW_RESET");
+
+        nativeManager.Npc=&hero;
+        hero.mob=&vein;
+        nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
+        nativeManager.Info=nullptr;
+        for (const auto& [mode,production] : {std::pair{0,4},std::pair{0,44},std::pair{3,44},
+                 std::pair{5,52},std::pair{6,5}}) {
+            var("CRAFTINGVIEW_DIALOGMODE",mode);
+            var("PLAYER_MOBSI_PRODUCTION",production);
+            checkNative();
+        }
+        hero.mob=nullptr;
+        Render();
+        assert(frame && frame->interactive && PointerActive()); // Lost the actual station.
+        hero.mob=&vein;
+        checkNative();
+        LoadSave(ogame,nullptr,1,1);
+        assert(!frame && !PointerActive());
+        OpenMine();
+        nativeManager.IsDone=1;
+        StartInfoSession(&nativeManager,&npc);
+        nativeManager.IsDone=0;
+        nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
+        nativeManager.Info=nullptr;
+        hero.mob=nullptr;
+        CollectOptions(&nativeManager,nullptr);
+        Render();
+        assert(frame && frame->interactive && PointerActive()); // Stale shrine mode after load.
+        var("CRAFTINGVIEW_DIALOGMODE",0);
+        var("PLAYER_MOBSI_PRODUCTION",0);
+
         nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;
         nativeManager.Info=&preview;
         npc.instance=10001;

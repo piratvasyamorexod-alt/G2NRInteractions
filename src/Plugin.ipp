@@ -279,6 +279,53 @@ bool ScriptInstance(int actual, const char* name) {
     return actual >= 0 && parser->GetIndex(zSTRING(name)) == actual;
 }
 
+bool HasCraftingViewScripts() {
+    for (const char* name : {"CRAFTINGVIEW_UPDATE", "CRAFTINGVIEW_RESET"}) {
+        auto* symbol = parser->GetSymbol(zSTRING(name));
+        if (!symbol || symbol->type != zPAR_TYPE_FUNC || symbol->ele != 0
+            || !symbol->HasFlag(zPAR_FLAG_CONST) || symbol->HasFlag(zPAR_FLAG_CLASSVAR)) return false;
+    }
+    return true;
+}
+
+bool ArcholosPreviewOwnsList() {
+    // The preview may be hidden on entry or while "Back" is selected.
+    // Scope ownership to the native menu, not to visibility of its preview.
+    const auto mode = ScriptInt("CRAFTINGVIEW_DIALOGMODE", false);
+    if (!mode || *mode < 0 || *mode > 6 || !HasCraftingViewScripts()) return false;
+    if (manager->Npc == player) {
+        if (!player->GetInteractMob()) return false;
+        const auto production = ScriptInt("PLAYER_MOBSI_PRODUCTION", false);
+        if (!production || *production == 0) return false;
+        struct Station { int mode; const char* production; };
+        constexpr Station stations[]{
+            {0, "MOBSI_SMITHWEAPON"}, {0, "MOBSI_POTIONALCHEMY"}, {0, "MOBSI_BOWMAKING"},
+            {0, "MOBSI_SCROLL_WRITING"}, {0, "MOBSI_COOKING"}, {3, "MOBSI_COOKING"},
+            {5, "MOBSI_GARDENPLANTS_01"}, {5, "MOBSI_GARDENPLANTS_02"}, {5, "MOBSI_GARDENPLANTS_03"},
+            {5, "MOBSI_GARDENPLANTS_04"}, {5, "MOBSI_GARDENPLANTS_05"}, {5, "MOBSI_GARDENPLANTS_06"},
+            {5, "MOBSI_GARDENPLANTS_07"},
+            {6, "MOBSI_PRAYIDOL"}, {6, "MOBSI_PRAYSHRINE"}, {6, "MOBSI_PRAY_ADANOS"}
+        };
+        return std::any_of(std::begin(stations), std::end(stations), [&](const Station& station) {
+            return station.mode == *mode && ScriptInt(station.production, true) == production;
+        });
+    }
+
+    if (*mode == 0 || manager->Mode != Manager::INFO_MGR_MODE_CHOICE || !manager->Info) return false;
+    struct Offer { int mode; const char* info; };
+    constexpr Offer offers[]{
+        {1, "DIA_LAUDUS_SELLRUNE"}, {1, "DIA_ODGAR_IHAVEWEAPON"}, {1, "DIA_BORIS_IHAVEWEAPON"},
+        {2, "DIA_NOB_SELLMEALS"},
+        {4, "DIA_SMITH_NS56_ITMISWORDRAW"}, {4, "DIA_BORIS_TRADE_ANIMALSKIN"}, {4, "DIA_BAES_GIVEFUR"},
+        {4, "DIA_CARDEN_SELLFUR"}, {4, "DIA_MARKUS_SELLTROPHY"},
+        {5, "DIA_DAVIS_IHAVESOMETHING"}, {5, "DIA_HERSHLIK_IHAVEPOTION"}, {5, "DIA_SLAGER_IHAVEMEAT"},
+        {5, "DIA_VICENTE_SELLWING"}, {5, "DIA_REMY_SELLMEAT"}
+    };
+    return std::any_of(std::begin(offers), std::end(offers), [&](const Offer& offer) {
+        return offer.mode == *mode && ScriptInstance(manager->Info->instance, offer.info);
+    });
+}
+
 bool GameOwnsDialogue() {
     if (finalShutdown || loadDepth || !player || !HasArcholosDialogueScripts()) return false;
     // The scenario may redirect ambient messages to the ordinary conversation view.
@@ -292,7 +339,7 @@ bool GameOwnsDialogue() {
 
     // CraftingView is a native overlay driven by the engine's highlighted row.
     // Its flag is declared const in Archolos but changed by the script show/hide.
-    if (ScriptInt("CRAFTINGVIEW_ISOPEN", true).value_or(0)) return true;
+    if (ScriptInt("CRAFTINGVIEW_ISOPEN", true).value_or(0) || ArcholosPreviewOwnsList()) return true;
     if (manager->Mode != Manager::INFO_MGR_MODE_CHOICE || !manager->Info) return false;
 
     // These scripts preview the highlighted choice before confirmation. Our
