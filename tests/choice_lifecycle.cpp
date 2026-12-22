@@ -404,6 +404,8 @@ int main(int argc, char** argv) {
     }
     set(archolosEnd,{221,84,0,185,10});
     set(archolosLearn,{153,138,0,204,15});
+    // A real parser sees only one generation of this shared function.
+    parser->symbols[endProduction.symbol].value=endProduction.offset;
     set(mines[3].script[0],{14,155,0,1,231});
     set(mines[3].script[1],{82,31,0,31,124});
     set(mines[3].script[2],{105,118,0,120,248});
@@ -1526,6 +1528,7 @@ int main(int argc, char** argv) {
         auto openArch = [&](int kind, std::size_t site) {
             OpenMine();
             const auto& mine=mines[kind];
+            parser->symbols[archolosEnd.symbol].value=archolosEnd.offset;
             simulatedCounter=MiningCounterName(mine,site);
             parser->symbols[simulatedCounter].value=0;
             vein.onStateFuncName=zSTRING(mine.mobState);
@@ -1540,6 +1543,7 @@ int main(int argc, char** argv) {
         auto closeArch = [&] {
             EndInfoSession(&nativeManager,nullptr);
             AcceptInfoHook.ptr=nativeHour;
+            parser->symbols[endProduction.symbol].value=endProduction.offset;
             vein.onStateFuncName=zSTRING("GOLDHACKEN");
             options[1]=stockMineRow;
             simulatedCounter="GOLDMOB_01_AMOUNT";
