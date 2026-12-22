@@ -1601,9 +1601,12 @@ int main(int argc, char** argv) {
         openArch(3,0);
         const auto check=static_cast<std::size_t>(mines[3].extraScript[0].offset);
         data[check]^=1;
+        assert(!CurrentMining(View()));
+        recollectArch();
         Render();
         assert(frame && !frame->panel.miningTab.w);
         data[check]^=1;
+        recollectArch();
         Render();
         auto& amount=parser->symbols[simulatedCounter].value;
         amount=-1;
