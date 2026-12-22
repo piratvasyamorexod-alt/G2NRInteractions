@@ -44,6 +44,7 @@ using zBOOL=int;
 struct POINT{int x,y;};
 struct RECT{int left,top,right,bottom;};
 struct CURSORINFO{unsigned cbSize,flags;void* hCursor;};
+struct zCCSCamera { static inline int playing = 0; };
 bool focus=true, down=false;
 std::uint64_t now=0;
 std::uint64_t GetTickCount64(){return now;}
@@ -1510,6 +1511,61 @@ int main(int argc, char** argv) {
         PaintSpeechFrame(&conversation,nullptr);
         assert(nativeSpeechTexture==&conversation);
         var("ISINFINALBOARDS",0);
+
+        constexpr auto specialPhase = "Q306_FUNERAL_HACKCAMERASYSTEM";
+        constexpr auto trackedCamera = "CURRENTTRIGGEREDCAMERAPTR";
+        constexpr int fakeCamera = 0x12345678; // The guard must never dereference this.
+        var(specialPhase,2);
+        var(trackedCamera,0);
+        zCCSCamera::playing=0;
+        Render();
+        assert(frame && frame->interactive && PointerActive()); // A pending fade alone is not a camera.
+        var(trackedCamera,fakeCamera);
+        zCCSCamera::playing=1;
+        checkNative();
+        var(specialPhase,1);
+        checkNative();
+        PrepareSpeech(&conversation,nullptr,cyrillic,cyrillic,8.0f,nativeInk);
+        assert(nativeSpeechFont==&russian && nativeSpeechInk==nativeInk.dword);
+        PaintSpeechFrame(&conversation,nullptr);
+        assert(nativeSpeechTexture==&conversation);
+
+        zCCSCamera::playing=0; // EV_Stop wins even if both script values remain stale.
+        Render();
+        assert(frame && frame->interactive && PointerActive());
+        PrepareSpeech(&conversation,nullptr,cyrillic,cyrillic,8.0f,nativeInk);
+        assert(nativeSpeechFont->height==47 && nativeSpeechInk!=nativeInk.dword);
+        zCCSCamera::playing=1;
+        var(trackedCamera,0); // OnUntrigger may arrive before the engine stop.
+        Render();
+        assert(frame && frame->interactive && PointerActive());
+
+        var(trackedCamera,fakeCamera);
+        var(specialPhase,0);
+        Render();
+        assert(frame && frame->interactive && PointerActive());
+        var(specialPhase,3);
+        assert(!GameOwnsDialogue()); // Not a phase proven in this build.
+        var(specialPhase,1,true);
+        assert(!GameOwnsDialogue()); // Flag must remain a mutable scalar, not a constant.
+        var(specialPhase,1);
+        auto node=parser->symbols.extract("ZCVIEWDIALOGCHOICE__HANDLEEVENT_HOOK");
+        assert(!GameOwnsDialogue()); // Same numeric values in an unknown game.
+        parser->symbols.insert(std::move(node));
+        checkNative();
+        {
+            const LoadScope load;
+            assert(!frame && !PointerActive() && !GameOwnsDialogue());
+        }
+        zCCSCamera::playing=0; // Engine ended playback. Leave script values untouched.
+        nativeManager.Npc=&npc;
+        nativeManager.Player=&hero;
+        Tick();
+        Render();
+        assert(frame && frame->interactive && PointerActive());
+        var(specialPhase,0);
+        var(trackedCamera,0);
+
         codePage=1251;
         zCFont unknown{18};
         assert(!SupportsDialogueText(unknown,cyrillic.ToChar()));

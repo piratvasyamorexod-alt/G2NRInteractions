@@ -271,8 +271,15 @@ bool HasArcholosDialogueScripts() {
 }
 
 bool ArcholosScene() {
-    return ScriptInt("ISINCAMERA", false).value_or(0) != 0
-        || ScriptInt("ISINFINALBOARDS", false).value_or(0) != 0;
+    if (ScriptInt("ISINCAMERA", false).value_or(0) != 0
+        || ScriptInt("ISINFINALBOARDS", false).value_or(0) != 0) return true;
+
+    // Archolos' special story camera clears ISINCAMERA while it is active.
+    // Its phase can outlive the scene. Require both the native tracked camera
+    // and engine playback; never dereference the address stored in the script.
+    const auto phase = ScriptInt("Q306_FUNERAL_HACKCAMERASYSTEM", false);
+    return (phase == 1 || phase == 2) && zCCSCamera::playing > 0
+        && ScriptInt("CURRENTTRIGGEREDCAMERAPTR", false).value_or(0) != 0;
 }
 
 bool ScriptInstance(int actual, const char* name) {
