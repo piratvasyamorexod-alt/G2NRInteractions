@@ -1506,6 +1506,7 @@ int main(int argc, char** argv) {
 
     OpenMine();
     ClickAt(frame->panel.miningTab);
+    const auto normalMiningHandler=AcceptInfoHook.ptr;
     AcceptInfoHook.ptr=[](Manager*,oCInfo*){};
     AcceptInfo(&nativeManager,&options[1]);
     assert(!miningRun && handoff.State()==ChoiceHandoff::Phase::NativeOnly);
@@ -1516,6 +1517,7 @@ int main(int argc, char** argv) {
     Render();
     assert(!View().HasOpened && nativeTextures == noProgressTextures + 1);
     NativeExit();
+    AcceptInfoHook.ptr=normalMiningHandler;
 
 
     // Exercise the same click, native callback and new-list entry points as
