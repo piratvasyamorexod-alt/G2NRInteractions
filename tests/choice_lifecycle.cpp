@@ -22,7 +22,7 @@ namespace mock {
 constexpr int FALSE=0,TRUE=1,GA_ROOT=1,VK_LBUTTON=2,VK_RBUTTON=3,CURSOR_SHOWING=1;
 constexpr int KEY_ESCAPE=1,KEY_RETURN=28,KEY_NUMPADENTER=156,KEY_UP=200,KEY_DOWN=208,KEY_LEFT=203,KEY_RIGHT=205,
     MOUSE_BUTTONLEFT=524,MOUSE_BUTTONRIGHT=525,MOUSE_WHEELUP=522,MOUSE_WHEELDOWN=523;
-constexpr int zPAR_TYPE_INT=2,zPAR_TYPE_STRING=3,zPAR_TYPE_FUNC=5,zPAR_FLAG_CONST=1,zPAR_FLAG_CLASSVAR=4;
+constexpr int zPAR_TYPE_INT=2,zPAR_TYPE_STRING=3,zPAR_TYPE_FUNC=5,zPAR_TYPE_INSTANCE=7,zPAR_FLAG_CONST=1,zPAR_FLAG_CLASSVAR=4;
 constexpr int zRND_ALPHA_FUNC_BLEND=1,zRND_ALPHA_SOURCE_MATERIAL=2;
 using HWND=void*;
 using HCURSOR=void*;
@@ -325,8 +325,10 @@ struct zCInputCallback{static int DoEvents(int){return 0;}};
 struct Symbol{
     int type=0,ele=1,value=0,flags=0;
     zSTRING string;
+    std::vector<int> ints{};
+    int base=-1;
     bool HasFlag(int flag){return (flags&flag)!=0;}
-    void GetValue(int& out,int){out=value;}
+    void GetValue(int& out,int index){out=ints.empty()?value:ints.at(index);}
     void GetValue(zSTRING& out,int){out=string;}
     void GetStackPos(int& out,int){out=value;}
 };
@@ -338,6 +340,12 @@ struct Parser{
         auto it=symbols.find(name.text);
         return it!=symbols.end()?&it->second:nullptr;
     }
+    Symbol* GetSymbol(int id) {
+        for (const auto& [name,index] : ids)
+            if (index==id) return GetSymbol(zSTRING(name.c_str()));
+        return nullptr;
+    }
+    int GetBaseClass(Symbol* symbol) {return symbol?symbol->base:-1;}
     int GetIndex(const zSTRING& name){return ids.contains(name.text)?ids[name.text]:-1;}
 } parserStorage;
 Parser* parser=&parserStorage;
@@ -1662,6 +1670,147 @@ fingerprint(recipeScripts[3],{1,195,83,83,71});
             var("CRAFTINGVIEW_ISOPEN",0,true);
             var(station.category,0);
         }
+
+        // Actual route: PC_COOKMEAL_INFO ('Prepare a meal') offers PC_COOKMEAL_ALL;
+        // it sets category 1 and refreshes the manufactured counts before INFO rows.
+        fingerprint({"PC_COOKMEAL_ALL",2900707,42,0x854e93e2u},{0,9,70,191,181});
+        parser->ids["PC_COOKMEAL_ALL"]=81247;
+        parser->ids["RECIPE_SCAVENGERSHASHLIK"]=63809;
+        parser->ids["C_RECIPE"]=57990;
+        parser->symbols["RECIPE_SCAVENGERSHASHLIK"]={zPAR_TYPE_INSTANCE,0,0,zPAR_FLAG_CONST,{}, {},57990};
+        parser->symbols["MEALRECIPEINSTANCE"]={zPAR_TYPE_INT,63,0,0,{},std::vector<int>(63)};
+        parser->symbols["MEALRECIPEINSTANCE"].ints[5]=63809;
+        var("PLAYER_MOBSI_PRODUCTION",44);
+        var("CRAFTINGVIEW_DIALOGMODE",0);
+        var("COOKINGMEALS_MODE",0);
+        var("COOKINGMEALS_INSTANCE",-1,true);
+        nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;
+        nativeManager.Info=&preview;
+        preview.instance=10101; // PC_COOKMEAL, category selection itself is ordinary custom.
+        preview.pd.nr=0;
+        Render();
+        assert(frame && frame->interactive && frame->archolosList==ArcholosList::None);
+        const auto sourceOptions=std::array{options[0],options[1],options[2]};
+        nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
+        nativeManager.Info=nullptr;
+        var("COOKINGMEALS_MODE",1);
+        options[0].instance=parser->ids[cookingBack[0].instance];
+        options[0].pd.information=parser->ids[cookingBack[0].action.symbol];
+        options[0].pd.nr=1;
+        options[0].pd.description=zSTRING("BACK");
+        options[1].pd.nr=10205;
+        options[1].pd.description=zSTRING("Scavenger and pumpkin shashlik. (Produced: 0)");
+        options[2].pd.nr=10208;
+        options[2].pd.description=zSTRING("Mushroom cutlet. (Produced: 0)");
+        const int baseFontHeight=font.height;
+        font.height=17;
+        CollectOptions(&nativeManager,nullptr);
+        View().Select(0);
+        bindings.clear(); // No current complete collection; user just selected 'All dishes'.
+        var("CRAFTINGVIEW_ISOPEN",0,true);
+        var("CRAFTINGVIEW_DLG",0,true);
+        var("CRAFTINGVIEWLASTCHOICE",-1,true); // Native StartSelection/reset, never forced by our adapter.
+        var("CV_CURRENTMODE",1,true);
+        var("CV_CURRENTITEM",63809,true);
+        checkNative();
+        View().Select(1); // Native down-arrow opens the card on the shashlik.
+        var("CRAFTINGVIEW_ISOPEN",1,true);
+        var("CRAFTINGVIEW_DLG",0x456789,true);
+        var("CRAFTINGVIEWLASTCHOICE",0,true);
+        checkNative(); // Stale thumbnail for a different native row.
+        var("CRAFTINGVIEWLASTCHOICE",1,true);
+        var("CV_CURRENTMODE",0,true);
+        checkNative(); // A weapons card does not prove a cooking list.
+        var("CV_CURRENTMODE",1,true);
+        parser->symbols["RECIPE_SCAVENGERSHASHLIK"].base=1;
+        checkNative(); // Wrong Daedalus class.
+        parser->symbols["RECIPE_SCAVENGERSHASHLIK"].base=57990;
+        parser->symbols["MEALRECIPEINSTANCE"].ints[5]=0;
+        checkNative(); // Recipe absent from this station's actual table.
+        parser->symbols["MEALRECIPEINSTANCE"].ints[5]=63809;
+        const int baseW=screen->psizex,baseH=screen->psizey;
+        for (const auto& [w,h] : {std::pair{1481,948},std::pair{1663,996}}) {
+            screen->psizex=w;
+            screen->psizey=h;
+            Render();
+            assert(recipeProof && frame && frame->interactive && frame->panel.frame.y>=*RecipePanelTop());
+        }
+        // Native Back hides the card. The same list remains styled, and
+        // hovering changes native selection without committing the recipe.
+        screen->psizex=baseW;
+        screen->psizey=baseH;
+        Render(); // Mock Win32 input uses a 1920x1080 client rectangle.
+        const auto backRect=frame->panel.Row(0);
+        const int preBack=nativeHandlers;
+        cursor={backRect.x+3,backRect.y+1};
+        PollChoice();
+        assert(View().ChoiceSelected==0 && nativeHandlers==preBack);
+        var("CRAFTINGVIEW_ISOPEN",0,true);
+        var("CRAFTINGVIEW_DLG",0,true);
+        var("CRAFTINGVIEWLASTCHOICE",0,true);
+        Render();
+        assert(frame && frame->interactive && recipeProof);
+        auto* originalView=nativeManager.DlgChoice;
+        nativeManager.DlgChoice=&views[1];
+        views[1].Choices=originalView->Choices;
+        views[1].ListTextLines=originalView->ListTextLines;
+        views[1].HasOpened=1;
+        views[1].HasClosed=0;
+        views[1].IsDone=0;
+        checkNative(); // Identical displayed rows on another native view.
+        nativeManager.DlgChoice=originalView;
+        var("CRAFTINGVIEW_ISOPEN",1,true);
+        var("CRAFTINGVIEW_DLG",0x456789,true);
+        View().Select(1);
+        var("CRAFTINGVIEWLASTCHOICE",1,true);
+        Render();
+        assert(recipeProof && frame);
+        ++choiceGeneration;
+        var("CRAFTINGVIEW_ISOPEN",0,true);
+        checkNative(); // Same pointer, different generation still requires new proof.
+
+        // A reliable conflicting row takes priority over an open thumbnail,
+        // even if the remaining C_INFO capture is incomplete.
+        View().Select(1);
+        var("CRAFTINGVIEW_ISOPEN",1,true);
+        var("CRAFTINGVIEW_DLG",0x456789,true);
+        CollectOptions(&nativeManager,nullptr);
+        bindings.pop_back();
+        bindings[0].action=9042;
+        checkNative();
+        bindings.clear();
+        collector=&nativeManager;
+        assert(ArcholosListOverlay()==ArcholosList::None);
+        collector=nullptr;
+        screen->psizex=baseW;
+        screen->psizey=baseH;
+        font.height=baseFontHeight;
+        var("CRAFTINGVIEW_ISOPEN",0,true);
+        var("CRAFTINGVIEW_DLG",0,true);
+
+        // Separate stock recipe visibility preferences: native LMB selects
+        // the toggle action for its actual row, never crafts an item.
+        fingerprint(cookingPrefsEntry,{0,2,218,100,175});
+        fingerprint(cookingPrefsBack[0].action,{2,52,96,230,100});
+        parser->ids[cookingPrefsBack[0].instance]=80872;
+        parser->ids[cookingPrefsBack[0].action.symbol]=80935;
+        options[0].instance=80872;
+        options[0].pd.information=80935;
+        options[0].pd.nr=199;
+        options[1].pd.description=zSTRING("Scavenger and pumpkin shashlik | YES");
+        var("CRAFTINGVIEW_DIALOGMODE",3);
+        var("COOKINGMEALS_MODE",8);
+        CollectOptions(&nativeManager,nullptr);
+        View().Select(0);
+        Render();
+        assert(frame && frame->interactive && frame->archolosList==ArcholosList::Recipe);
+        const int preToggle=nativeHandlers;
+        ClickAt(frame->panel.Row(1));
+        assert(View().ChoiceSelected==1 && View().confirmedKey==MOUSE_BUTTONLEFT && nativeHandlers==preToggle+1);
+        ResetHandoff();
+        View().IsDone=0;
+        var("CRAFTINGVIEW_DIALOGMODE",0);
+        std::copy(sourceOptions.begin(),sourceOptions.end(),options);
         // Amount dialog remains backed by the same native card and commands.
         var("PLAYER_MOBSI_PRODUCTION",44);
         var("COOKINGMEALS_MODE",1);

@@ -378,6 +378,10 @@ struct RecipeBack {
 constexpr RecipeBack cookingBack[]{
     {"PC_COOKINGMEAL_BACK", 1, {"PC_COOKINGMEAL_BACK_INFO", 2900888, 194, 0xf3057a0bu}}
 };
+constexpr RecipeBack cookingPrefsBack[]{
+    {"PC_COOKINGPREFS_MEAL_BACK", 199, {"PC_COOKINGPREFS_MEAL_BACK_INFO", 2879048, 23, 0x17f56c03u}}
+};
+constexpr Fingerprint cookingPrefsEntry{"PC_COOKINGPREFS_MEAL_INFO", 2879025, 23, 0x4d0d629au};
 constexpr RecipeBack scrollBack[]{
     {"PC_SCROLL_WRITING_SCROLL_BACK", 1, {"PC_SCROLL_WRITING_SCROLL_BACK_INFO", 2781948, 12, 0x5c8af3cfu}}
 };
@@ -397,70 +401,212 @@ constexpr RecipeBack bowBack[]{
 };
 
 struct RecipeStation {
-    const char *production, *category, *activeInfo, *activeRecipe;
-    int first, end, firstCategory, lastCategory;
+    const char *production, *category, *activeInfo, *activeRecipe, *table;
+    int tableSize, first, end, firstCategory, lastCategory, cardMode;
     Fingerprint amount;
     std::span<const RecipeBack> back;
 };
 constexpr RecipeStation recipeStations[]{
-    {"MOBSI_COOKING", "COOKINGMEALS_MODE", "COOKINGMEALS_INFO", "COOKINGMEALS_INSTANCE",
-        10200, 10300, 1, 7, {"PC_COOKINGMEALS_AMOUNTCHOICES", 2901082, 233, 0xad3d5fa8u}, cookingBack},
-    {"MOBSI_SCROLL_WRITING", "SCROLLWRITING_MODE", "SCROLL_WRITING_INFO", "SCROLL_WRITING_INSTANCE",
-        10300, 10400, 1, 1, {"PC_SCROLL_WRITING_AMOUNTCHOICES", 2780935, 233, 0x848cf29cu}, scrollBack},
-    {"MOBSI_POTIONALCHEMY", "POTIONALCHEMYMODE", "POTIONALCHEMY_INFO", "POTIONALCHEMY_INSTANCE",
-        10100, 10200, 1, 9, {"PC_POTIONALCHEMY_AMOUNTCHOICES", 2765384, 290, 0x9c4b03c3u}, alchemyBack},
-    {"MOBSI_SMITHWEAPON", "SMITHWEAPON_MODE", "SMITHWEAPON_INFO", "SMITHWEAPON_INSTANCE",
-        10000, 10100, 1, 3, {"PC_SMITHWEAPON_AMOUNTCHOICES", 2844965, 228, 0x81a33ec5u}, smithBack},
-    {"MOBSI_BOWMAKING", "BOWMAKING_MODE", "BOWMAKING_INFO", "BOWMAKING_INSTANCE",
-        20000, 20200, 1, 3, {"PC_BOWMAKING_AMOUNTCHOICES", 2862378, 302, 0x0de57d22u}, bowBack}
+    {"MOBSI_COOKING", "COOKINGMEALS_MODE", "COOKINGMEALS_INFO", "COOKINGMEALS_INSTANCE", "MEALRECIPEINSTANCE",
+        63, 10200, 10300, 1, 7, 1, {"PC_COOKINGMEALS_AMOUNTCHOICES", 2901082, 233, 0xad3d5fa8u}, cookingBack},
+    {"MOBSI_SCROLL_WRITING", "SCROLLWRITING_MODE", "SCROLL_WRITING_INFO", "SCROLL_WRITING_INSTANCE", "SCROLLRECIPEINSTANCE",
+        48, 10300, 10400, 1, 1, 1, {"PC_SCROLL_WRITING_AMOUNTCHOICES", 2780935, 233, 0x848cf29cu}, scrollBack},
+    {"MOBSI_POTIONALCHEMY", "POTIONALCHEMYMODE", "POTIONALCHEMY_INFO", "POTIONALCHEMY_INSTANCE", "POTIONRECIPEINSTANCE",
+        71, 10100, 10200, 1, 9, 1, {"PC_POTIONALCHEMY_AMOUNTCHOICES", 2765384, 290, 0x9c4b03c3u}, alchemyBack},
+    {"MOBSI_SMITHWEAPON", "SMITHWEAPON_MODE", "SMITHWEAPON_INFO", "SMITHWEAPON_INSTANCE", "WEAPONRECIPEINSTANCE",
+        106, 10000, 10100, 1, 3, 0, {"PC_SMITHWEAPON_AMOUNTCHOICES", 2844965, 228, 0x81a33ec5u}, smithBack},
+    {"MOBSI_BOWMAKING", "BOWMAKING_MODE", "BOWMAKING_INFO", "BOWMAKING_INSTANCE", "WEAPONRECIPEINSTANCE",
+        106, 20000, 20200, 1, 3, 0, {"PC_BOWMAKING_AMOUNTCHOICES", 2862378, 302, 0x0de57d22u}, bowBack}
 };
 
-bool MatchesArcholosRecipe(const RecipeStation& station) {
-    const auto category = ScriptInt(station.category, false);
-    if (!category || *category < station.firstCategory || *category > station.lastCategory) return false;
-    const auto recipeOrder = [&](int order) { return order >= station.first && order < station.end; };
-    if (manager->Mode == Manager::INFO_MGR_MODE_CHOICE) {
-        const auto recipe = ScriptInt(station.activeRecipe, true);
-        return manager->Info && recipeOrder(manager->Info->pd.nr)
-            && ScriptInt(station.activeInfo, true) == manager->Info->instance
-            && recipe && *recipe >= 0 && MatchesScript(station.amount);
-    }
+bool ReadyToChoose(zCViewDialogChoice&);
 
-    if (!HasVerifiedInfoBindings(manager->DlgChoice)) return false;
-    int recipes = 0;
+enum class RecipeReason { Capture, LiveCard, Retained, Shape, Fingerprint, ConflictingRows,
+                          CardClosed, CardStale, CardMode, CardType, Amount, Layout, NotReady };
+
+void ReportRecipe(RecipeReason reason, int production, int category, int dialogMode) {
+    // Limit each reason to one line per native list generation. The shared
+    // opt-in trace marker also caps the overall file writes per launch.
+    static unsigned long generation = 0;
+    static unsigned seen = 0;
+    if (generation != choiceGeneration) { generation = choiceGeneration; seen = 0; }
+    const unsigned bit = 1u << static_cast<unsigned>(reason);
+    if (seen & bit) return;
+    seen |= bit;
+    constexpr const char* names[]{"captured", "live-card", "retained", "shape", "fingerprint", "conflicting-rows",
+        "card-closed", "card-stale", "card-mode", "card-type", "amount-unverified", "layout", "not-ready"};
+    const auto* view = manager->DlgChoice;
+    TraceRecipe(names[static_cast<unsigned>(reason)], manager, production, category, dialogMode,
+        static_cast<int>(bindings.size()), view ? view->Choices : -1,
+        view ? view->ChoiceSelected : -1, ScriptInt("CRAFTINGVIEWLASTCHOICE", true).value_or(-1),
+        ScriptInt("CRAFTINGVIEW_ISOPEN", true).value_or(-1), ScriptInt("CV_CURRENTMODE", true).value_or(-1),
+        ScriptInt("CV_CURRENTITEM", true).value_or(-1), choiceGeneration);
+}
+
+struct RecipeProof {
+    const Manager* owner;
+    const zCViewDialogChoice* view;
+    const oCWorld* world;
+    const oCNpc* hero;
+    const oCMobInter* mob;
+    int production, category, mode;
+    unsigned long generation;
+    std::vector<std::string> rows;
+};
+std::optional<RecipeProof> recipeProof;
+
+bool RecipeListShape(const zCViewDialogChoice* view) {
+    if (!view || view == manager->DlgStatus || !view->ViewParent || !view->ViewFont.Font
+        || view->Choices <= 0 || view->Choices > 96 || view->ListTextLines.GetNumInList() != view->Choices)
+        return false;
+    for (int i = 0; i < view->Choices; ++i) {
+        const auto* line = view->ListTextLines[i];
+        if (!line || line->Text.Length() <= 0 || line->Text.Length() > 1024) return false;
+    }
+    return true;
+}
+
+bool SameRecipeProof(const RecipeProof& proof, const zCViewDialogChoice& view, int production, int cat, int mode) {
+    if (proof.owner != manager || proof.view != &view || proof.world != ogame->GetGameWorld()
+        || proof.hero != player || proof.mob != player->GetInteractMob() || proof.production != production
+        || proof.category != cat || proof.mode != mode || proof.generation != choiceGeneration
+        || proof.rows.size() != static_cast<std::size_t>(view.Choices)) return false;
+    for (int i = 0; i < view.Choices; ++i)
+        if (proof.rows[i] != view.ListTextLines[i]->Text.ToChar()) return false;
+    return true;
+}
+
+bool StockRecipeInstance(const RecipeStation& station, int id) {
+    if (id <= 0) return false;
+    auto* symbol = parser->GetSymbol(id);
+    const int base = parser->GetIndex(zSTRING("C_RECIPE"));
+    if (!symbol || symbol->type != zPAR_TYPE_INSTANCE || base < 0 || parser->GetBaseClass(symbol) != base)
+        return false;
+    auto* table = parser->GetSymbol(zSTRING(station.table));
+    if (!table || table->type != zPAR_TYPE_INT || table->ele != station.tableSize
+        || table->HasFlag(zPAR_FLAG_CLASSVAR) || table->HasFlag(zPAR_FLAG_CONST)) return false;
+    for (int i = 0; i < station.tableSize; ++i) {
+        int entry = 0;
+        table->GetValue(entry, i);
+        if (entry == id) return true;
+    }
+    return false;
+}
+
+enum class RecipeCapture { Missing, Complete, Conflict };
+
+RecipeCapture InspectRecipeBindings(const RecipeStation& station, const zCViewDialogChoice& view, bool settings) {
+    if (boundView != &view || boundInfoGeneration != choiceGeneration) return RecipeCapture::Missing;
+    const auto exits = settings ? std::span<const RecipeBack>(cookingPrefsBack) : station.back;
+    int rows = 0, recipes = 0;
     for (const auto& binding : bindings) {
-        if (recipeOrder(binding.order)) {
+        if (binding.row < 0 || binding.row >= view.Choices
+            || binding.text != view.ListTextLines[binding.row]->Text.ToChar()) continue;
+        ++rows;
+        if (binding.order >= station.first && binding.order < station.end) {
             ++recipes;
             continue;
         }
-        if (std::none_of(station.back.begin(), station.back.end(), [&](const RecipeBack& back) {
+        if (std::none_of(exits.begin(), exits.end(), [&](const RecipeBack& back) {
             return binding.order == back.order && ScriptInstance(binding.instance, back.instance)
                 && ScriptInstance(binding.action, back.action.symbol) && MatchesScript(back.action);
-        })) return false;
+        })) return RecipeCapture::Conflict;
     }
-    return recipes > 0;
+    return rows == view.Choices && recipes > 0 && HasVerifiedInfoBindings(&view)
+        ? RecipeCapture::Complete : RecipeCapture::Missing;
+}
+
+bool MatchesArcholosRecipe(const RecipeStation& station, int production, int category, int mode, bool settings) {
+    auto* view = manager->DlgChoice;
+    if (collector) return false; // Do not sample bindings/card in the middle of native collection.
+    const auto result = [&](RecipeReason reason, bool matched = false) {
+        ReportRecipe(reason, production, category, mode);
+        if (!matched) recipeProof.reset();
+        return matched;
+    };
+    if (!RecipeListShape(view)) return result(RecipeReason::Shape);
+    for (const auto& script : recipeScripts)
+        if (!MatchesScript(script)) return result(RecipeReason::Fingerprint);
+    if (settings && !MatchesScript(cookingPrefsEntry)) return result(RecipeReason::Fingerprint);
+
+    if (manager->Mode == Manager::INFO_MGR_MODE_CHOICE) {
+        recipeProof.reset();
+        const auto recipe = ScriptInt(station.activeRecipe, true);
+        if (!settings && manager->Info && manager->Info->pd.nr >= station.first && manager->Info->pd.nr < station.end
+            && ScriptInt(station.activeInfo, true) == manager->Info->instance
+            && recipe && *recipe >= 0 && MatchesScript(station.amount)) return result(RecipeReason::Capture, true);
+        return result(RecipeReason::Amount);
+    }
+
+    const auto captured = InspectRecipeBindings(station, *view, settings);
+    if (captured == RecipeCapture::Conflict) return result(RecipeReason::ConflictingRows);
+    if (captured == RecipeCapture::Complete) return result(RecipeReason::Capture, true);
+    const bool retained = recipeProof && SameRecipeProof(*recipeProof, *view, production, category, mode);
+    if (!retained && !ReadyToChoose(*view)) return result(RecipeReason::NotReady);
+
+    // In INFO mode stock CraftingView resolves and paints the currently
+    // selected recipe itself. Use that positive evidence when full C_INFO
+    // capture is unavailable; don't read any script pointer as a C++ object.
+    if (ScriptInt("CRAFTINGVIEW_ISOPEN", true) != 1
+        || ScriptInt("CRAFTINGVIEW_DLG", true).value_or(0) == 0)
+        return retained ? result(RecipeReason::Retained, true) : result(RecipeReason::CardClosed);
+    if (view->ChoiceSelected < 0 || view->ChoiceSelected >= view->Choices) return result(RecipeReason::CardStale);
+    if (ScriptInt("CRAFTINGVIEWLASTCHOICE", true) != view->ChoiceSelected)
+        return retained ? result(RecipeReason::Retained, true) : result(RecipeReason::CardStale);
+    if (ScriptInt("CV_CURRENTMODE", true) != station.cardMode) return result(RecipeReason::CardMode);
+    if (!StockRecipeInstance(station, ScriptInt("CV_CURRENTITEM", true).value_or(-1))) return result(RecipeReason::CardType);
+    if (retained) return result(RecipeReason::Retained, true);
+
+    RecipeProof proof{manager, view, ogame->GetGameWorld(), player, player->GetInteractMob(), production,
+                      category, mode, choiceGeneration, {}};
+    proof.rows.reserve(view->Choices);
+    for (int i = 0; i < view->Choices; ++i) proof.rows.emplace_back(view->ListTextLines[i]->Text.ToChar());
+    recipeProof = std::move(proof);
+    return result(RecipeReason::LiveCard, true);
 }
 
 ArcholosList ArcholosListOverlay() {
-    if (!ActiveChoiceSession() || manager->Npc != player || !player->GetInteractMob())
+    if (!ogame || !ActiveChoiceSession() || manager->Npc != player || !player->GetInteractMob()) {
+        recipeProof.reset();
         return ArcholosList::None;
+    }
     const auto production = ScriptInt("PLAYER_MOBSI_PRODUCTION", false);
     const auto mode = ScriptInt("CRAFTINGVIEW_DIALOGMODE", false);
-    if (!production || !mode || !HasCraftingViewScripts()) return ArcholosList::None;
+    if (!production || !mode || !HasCraftingViewScripts()) {
+        recipeProof.reset();
+        return ArcholosList::None;
+    }
     if (*mode == 6 && manager->Mode == Manager::INFO_MGR_MODE_CHOICE && manager->Info
         && ScriptInt("MOBSI_PRAY_ADANOS", true) == production
         && ScriptInstance(manager->Info->instance, "PC_PRAY_ADANOS_PRAY")
         && ScriptInstance(manager->Info->pd.information, adanosPrayer.symbol)
-        && ScriptInt("CRAFTINGVIEW_ISOPEN", true) == 0 && MatchesScript(adanosPrayer))
+        && ScriptInt("CRAFTINGVIEW_ISOPEN", true) == 0 && MatchesScript(adanosPrayer)) {
+        recipeProof.reset();
         return ArcholosList::Prayer;
-    if (*mode != 0) return ArcholosList::None;
-    for (const auto& station : recipeStations) {
-        if (ScriptInt(station.production, true) != production || !MatchesArcholosRecipe(station)) continue;
-        for (const auto& script : recipeScripts)
-            if (!MatchesScript(script)) return ArcholosList::None;
-        return ArcholosList::Recipe;
     }
+    for (const auto& station : recipeStations) {
+        if (ScriptInt(station.production, true) != production) continue;
+        const auto category = ScriptInt(station.category, false);
+        const bool settings = &station == &recipeStations[0] && *mode == 3 && category == 8
+            && manager->Mode == Manager::INFO_MGR_MODE_INFO;
+        if (settings || (*mode == 0 && category && *category >= station.firstCategory && *category <= station.lastCategory))
+            return MatchesArcholosRecipe(station, *production, *category, *mode, settings)
+                ? ArcholosList::Recipe : ArcholosList::None;
+        break;
+    }
+    recipeProof.reset();
     return ArcholosList::None;
+}
+
+void ReportRecipeLayout() {
+    for (const auto& station : recipeStations) {
+        const auto production = ScriptInt(station.production, true);
+        if (production && production == ScriptInt("PLAYER_MOBSI_PRODUCTION", false)) {
+            ReportRecipe(RecipeReason::Layout, *production, ScriptInt(station.category, false).value_or(-1),
+                ScriptInt("CRAFTINGVIEW_DIALOGMODE", false).value_or(-1));
+            return;
+        }
+    }
 }
 
 std::optional<int> RecipePanelTop() {
@@ -1104,7 +1250,7 @@ bool PrepareChoice(zCViewDialogChoice& view) {
     const int ceiling = SubtitleCeiling();
     const auto mode = HasArcholosDialogueScripts() ? ArcholosListOverlay() : ArcholosList::None;
     const auto recipeTop = mode == ArcholosList::Recipe ? RecipePanelTop() : std::optional<int>(0);
-    if (!recipeTop) return false;
+    if (!recipeTop) { ReportRecipeLayout(); return false; }
     if (!frame || !SameSession(*frame, &view) || !SameChoices(*frame, view)
         || frame->generation != choiceGeneration || frame->subtitleCeiling != ceiling
         || frame->archolosList != mode || frame->previewTop != *recipeTop) {
@@ -1140,7 +1286,10 @@ bool PrepareChoice(zCViewDialogChoice& view) {
             })) font = larger;
         }
         if (!panel) panel = build(font);
-        if (!panel) return false;
+        if (!panel) {
+            if (mode == ArcholosList::Recipe) ReportRecipeLayout();
+            return false;
+        }
         panel->Follow(view.ChoiceSelected);
         frame.emplace(Frame{&view, manager->Npc, player, player->GetInteractMob(), manager->Info,
                             ogame->GetGameWorld(), nativeFont, font, manager->Mode, screen->psizex, screen->psizey,
@@ -1972,6 +2121,7 @@ void __cdecl PollChoice() {
 }
 
 void ResetSession() {
+    recipeProof.reset();
     nativeRightHandledThisPoll = false;
     speechBounds.reset();
     miningRun.reset();

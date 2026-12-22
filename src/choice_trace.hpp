@@ -1,7 +1,7 @@
 #pragma once
 
 // Included inside the plug-in namespace. Writes beside Gothic2.exe only when enabled.
-void TraceChoice(const char* event, const Manager* state, int detail = -1) {
+void WriteChoiceTrace(const char* line, int size) {
     struct Trace {
         std::wstring path;
         int remaining = 128;
@@ -21,21 +21,35 @@ void TraceChoice(const char* event, const Manager* state, int detail = -1) {
         }
     };
     static Trace trace;
-    if (trace.path.empty() || trace.remaining <= 0) return;
+    if (size <= 0 || trace.path.empty() || trace.remaining <= 0) return;
     --trace.remaining;
     const auto file = CreateFileW(trace.path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                   nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    WriteFile(file, line, static_cast<DWORD>(size), &written, nullptr);
+    CloseHandle(file);
+}
+
+void TraceChoice(const char* event, const Manager* state, int detail = -1) {
     char line[256];
     const int size = std::snprintf(line, sizeof(line),
-        "0.1.9 %s detail=%d mode=%d selection=%d open=%d script=%d end=%d close=%d done=%d\r\n",
+        "0.1.24 %s detail=%d mode=%d selection=%d open=%d script=%d end=%d close=%d done=%d\r\n",
         event, detail, state ? static_cast<int>(state->Mode) : -1,
         state ? state->IsWaitingForSelection : 0, state ? state->IsWaitingForOpen : 0,
         state ? state->IsWaitingForScript : 0, state ? state->IsWaitingForEnd : 0,
         state ? state->IsWaitingForClose : 0, state ? state->IsDone : 0);
-    if (size > 0 && size < static_cast<int>(sizeof(line))) {
-        DWORD written = 0;
-        WriteFile(file, line, static_cast<DWORD>(size), &written, nullptr);
-    }
-    CloseHandle(file);
+    if (size > 0 && size < static_cast<int>(sizeof(line))) WriteChoiceTrace(line, size);
+}
+
+void TraceRecipe(const char* reason, const Manager* state, int production, int category, int dialogMode,
+                 int captures, int rows, int selected, int last, int open, int cardMode, int item,
+                 unsigned long generation) {
+    char line[320];
+    const int size = std::snprintf(line, sizeof(line),
+        "0.1.24 recipe=%s generation=%lu production=%d category=%d script-mode=%d manager-mode=%d "
+        "captures=%d rows=%d selected=%d last=%d card-open=%d card-mode=%d item-id=%d width=%d height=%d\r\n",
+        reason, generation, production, category, dialogMode, state ? static_cast<int>(state->Mode) : -1,
+        captures, rows, selected, last, open, cardMode, item, screen ? screen->psizex : 0, screen ? screen->psizey : 0);
+    if (size > 0 && size < static_cast<int>(sizeof(line))) WriteChoiceTrace(line, size);
 }
