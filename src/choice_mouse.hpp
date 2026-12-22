@@ -12,7 +12,8 @@ class ChoiceMouse {
     static inline ChoiceMouse* current = nullptr;
     bool ownPress = false, releaseSeen = false, polledPress = false;
     bool rightHeld = false, ownRightPress = false;
-    std::optional<POINT> rightPress;
+    bool rightPress = false, declinedRight = false;
+    bool (*captureRight)() = nullptr;
 
     static void SetAcquireMouse() { reinterpret_cast<int(__cdecl*)()>(0x004D3D30)(); }
 
@@ -21,7 +22,7 @@ class ChoiceMouse {
         if (!self) return false;
         switch (message) {
         case WM_ACTIVATEAPP:
-            self->rightPress.reset();
+            self->rightPress = false;
             return false;
         case WM_LBUTTONDOWN:
         case WM_LBUTTONDBLCLK:
@@ -36,15 +37,20 @@ class ChoiceMouse {
             return true;
         case WM_RBUTTONDOWN:
         case WM_RBUTTONDBLCLK:
-            if (!self->active) {
-                // A fresh press after release belongs to the new input context.
-                if (!self->rightHeld) self->ownRightPress = false;
-                return self->ownRightPress;
+            // A second source can report the same physical down. Don't turn an
+            // unowned press into a new skip if the dialogue advances in between.
+            if (self->rightHeld) return self->ownRightPress;
+            self->ownRightPress = false;
+            if (!self->active) return false;
+            self->rightHeld = true;
+            if (!self->captureRight || !InventoryMouse::HasFocus(self->window)
+                || !InventoryMouse::ClientBounds(self->window, self->client)
+                || !PtInRect(&self->client, at) || !self->captureRight()) {
+                self->declinedRight = true;
+                return false;
             }
-            if (!std::exchange(self->rightHeld, true)) {
-                self->ownRightPress = true;
-                self->rightPress = at;
-            }
+            self->declinedRight = false;
+            self->ownRightPress = self->rightPress = true;
             return true;
         case WM_RBUTTONUP:
             self->rightHeld = false;
@@ -65,7 +71,7 @@ class ChoiceMouse {
         } else if (message == WM_ACTIVATEAPP) {
             if (!wp) {
                 self.events.Discard();
-                self.rightPress.reset();
+                self.rightPress = false;
             }
         } else if (InventoryMouse::HasFocus(window)) {
             POINT at{};
@@ -84,7 +90,7 @@ class ChoiceMouse {
         if (current == this) current = nullptr;
         window = nullptr;
         ownRightPress = rightHeld = false;
-        rightPress.reset();
+        rightPress = declinedRight = false;
     }
 
     void RestoreDevice() {
@@ -104,7 +110,8 @@ class ChoiceMouse {
 public:
     ~ChoiceMouse() { StopWatching(); }
 
-    bool Prepare() {
+    bool Prepare(bool (*canCaptureRight)() = nullptr) {
+        captureRight = canCaptureRight;
         const HWND root = InventoryMouse::WindowRoot(hWndApp);
         if (!zinput || !InventoryMouse::HasFocus(root)) return false;
         if (!InventoryMouse::ClientBounds(root, client)) return false;
@@ -151,7 +158,7 @@ public:
             RestoreDevice();
             owner = nullptr;
             events.Discard();
-            rightPress.reset();
+            rightPress = false;
         }
         if (!ownPress && !ownRightPress) StopWatching();
     }
@@ -160,15 +167,17 @@ public:
 
     bool TakeFocusLoss() {
         const bool lost = events.TakeFocusLoss();
-        if (lost && !InventoryMouse::HasFocus(window)) rightPress.reset();
+        if (lost && !InventoryMouse::HasFocus(window)) rightPress = false;
         return lost;
     }
 
     bool OwnsRightPress() const { return ownRightPress && InventoryMouse::HasFocus(window); }
 
+    bool RightWasDeclined() const { return declinedRight || (rightHeld && !ownRightPress); }
+
     bool TakeRightPress() {
-        const auto point = std::exchange(rightPress, std::nullopt);
-        return active && ScreenPoint(point).has_value();
+        const bool pressed = std::exchange(rightPress, false);
+        return active && pressed;
     }
 
     bool BlocksNative() const {
@@ -183,6 +192,7 @@ public:
             ownPress = releaseSeen = polledPress = false;
         }
         if (ownRightPress && (!rightHeld || !InventoryMouse::HasFocus(window))) ownRightPress = false;
+        declinedRight = false;
         if (window && !active && !ownPress && !ownRightPress) StopWatching();
     }
 

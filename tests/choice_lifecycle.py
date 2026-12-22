@@ -40,8 +40,8 @@ public:
     bool TakeFocusLoss(){return std::exchange(activation,false);}
     void SignalActivation(){activation=true;}
     void Inject(POINT point){queued=point;assert(filter(WM_LBUTTONDOWN,point));}
-    void InjectRight(POINT point,UINT message=WM_RBUTTONDOWN){assert(filter(message,point));}
-    void ReleaseRight(){assert(filter(WM_RBUTTONUP,mock::cursor));}
+    void InjectRight(POINT point,UINT message=WM_RBUTTONDOWN,bool swallowed=true){assert(filter(message,point)==swallowed);}
+    void ReleaseRight(bool swallowed=true){assert(filter(WM_RBUTTONUP,mock::cursor)==swallowed);}
     void Release(){assert(filter(WM_LBUTTONUP,mock::cursor));}
     State Take(){return {std::exchange(queued,std::nullopt),{},0};}
 };

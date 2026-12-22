@@ -129,6 +129,14 @@ const oCNpc* nativeNpc = nullptr;
 const oCNpc* nativePlayer = nullptr;
 const oCMobInter* nativeMob = nullptr;
 std::optional<Point> lastPointer;
+struct SpeechOutput {
+    oCNpc* actor;
+    oCNpc* listener;
+    const oCMsgConversation* message;
+    bool operator==(const SpeechOutput&) const = default;
+};
+std::optional<SpeechOutput> queuedSpeechSkip;
+bool nativeRightHandledThisPoll = false;
 bool keyboardHighlight = true;
 
 struct Binding { int row, instance, action, order; std::string text; };
@@ -188,6 +196,7 @@ void DropFrame() {
 }
 
 void ReleasePointer() {
+    queuedSpeechSkip.reset();
     if (ui) ui->mouse.Leave();
 }
 
@@ -550,6 +559,8 @@ bool SuspendUnfocusedNpc() {
     return true;
 }
 
+bool CaptureRightPress();
+
 bool SyncPointer() {
     if (YieldScriptDialogue()) return false;
     // An important NPC greeting may start before any choice view has been painted.
@@ -562,7 +573,7 @@ bool SyncPointer() {
             pointerSession = PointerSession{manager, ogame->GetGameWorld(), player, manager->Npc};
     }
     if (CanKeepPointer()) {
-        if (auto* resources = EnsureUi(); resources && resources->mouse.Prepare()) return true;
+        if (auto* resources = EnsureUi(); resources && resources->mouse.Prepare(CaptureRightPress)) return true;
     }
     ReleasePointer();
     return false;
@@ -1555,11 +1566,63 @@ void __fastcall GameRender(oCGame* game, void* edx) {
     }
 }
 
+std::optional<SpeechOutput> CurrentSpeechOutput() {
+    if (!CanKeepPointer() || !RealNpcDialogue() || !gameMan
+        || player->IsInGlobalCutscene() || manager->Npc->IsInGlobalCutscene()) return std::nullopt;
+    auto* choice = manager->DlgChoice;
+    if (choice && HasRows(*choice) && ReadyToChoose(*choice)) return std::nullopt;
+
+    // GetTalkingWith() alone is neither a live line nor a reliable partner
+    // during all unvoiced/brief lines. Only accept one native active output,
+    // from either participant and directed to the other.
+    std::optional<SpeechOutput> current;
+    for (auto* actor : {player, manager->Npc}) {
+        auto* listener = actor == player ? manager->Npc : player;
+        auto* events = actor->GetEM(FALSE);
+        if (!events) continue;
+        const int count = events->GetNumMessages();
+        if (count < 0 || count > 64) return std::nullopt;
+        for (int i = 0; i < count; ++i) {
+            auto* event = events->GetEventMessage(i);
+            auto* message = event ? zDYNAMIC_CAST<oCMsgConversation>(event) : nullptr;
+            if (!message) continue;
+            const auto subtype = message->GetSubType();
+            if (subtype != oCMsgConversation::EV_OUTPUT && subtype != oCMsgConversation::EV_OUTPUTSVM
+                && subtype != oCMsgConversation::EV_OUTPUTSVM_OVERLAY) continue;
+            if (message->IsDeleted() || !message->IsInUse()) continue;
+            if (current || subtype == oCMsgConversation::EV_OUTPUTSVM_OVERLAY
+                || (message->target != listener && (message->target
+                    || actor->GetTalkingWithMessage(listener) != message))) return std::nullopt;
+            current = SpeechOutput{actor, listener, message};
+        }
+    }
+    return current;
+}
+
+bool CaptureRightPress() {
+    if (nativeRightHandledThisPoll) return false;
+    queuedSpeechSkip.reset();
+    if (ArcholosMiningActive()) return true;
+    queuedSpeechSkip = CurrentSpeechOutput();
+    return queuedSpeechSkip.has_value();
+}
+
+void SkipSpeech(const SpeechOutput& output) {
+    // Keep the stock game manager path when its talking partner is correct.
+    // The verified emitter can stop its running output even when that
+    // convenience pointer is temporarily empty or points at a bystander.
+    if (player->GetTalkingWith() == manager->Npc)
+        gameMan->HandleEvent(MOUSE_BUTTONRIGHT);
+    else
+        output.actor->StopRunningOU();
+}
+
 int __cdecl DispatchInput(int);
 auto InputHook = Union::CreateHook(reinterpret_cast<void*>(0x007A5590), &DispatchInput, Union::HookType::Hook_Detours);
 int __cdecl DispatchInput(int key) {
-    if (finalShutdown || YieldScriptDialogue() || StatsMenuActive()) return InputHook(key);
     const int code = key & 0x7fff;
+    if (!finalShutdown && code == MOUSE_BUTTONRIGHT && ui && ui->mouse.OwnsRightPress()) return TRUE;
+    if (finalShutdown || YieldScriptDialogue() || StatsMenuActive()) return InputHook(key);
     auto* choice = manager ? manager->DlgChoice : nullptr;
     if (key == KEY_ESCAPE && (frame || pointerSession || !handoff.OwnsUI())
         && (miningRun || !CanKeepPointer() || CurrentFrame(choice))) UseNativeUI("escape");
@@ -1574,8 +1637,14 @@ int __cdecl DispatchInput(int key) {
         UseNativeUI("auto-manual-right");
         return TRUE;
     }
-    if (code == MOUSE_BUTTONRIGHT && ui
-        && (ui->mouse.OwnsRightPress() || (ui->mouse.IsActive() && CanKeepPointer()))) return TRUE;
+    if (key == MOUSE_BUTTONRIGHT && ui && ui->mouse.IsActive() && !ui->mouse.RightWasDeclined()) {
+        if (nativeRightHandledThisPoll) return TRUE;
+        if (const auto speech = CurrentSpeechOutput()) {
+            nativeRightHandledThisPoll = true;
+            SkipSpeech(*speech);
+            return TRUE;
+        }
+    }
     if (code == MOUSE_BUTTONLEFT || code == MOUSE_WHEELUP || code == MOUSE_WHEELDOWN) {
         if ((CanKeepPointer() && ui && ui->mouse.BlocksNative()) || CurrentFrame(choice)) return TRUE;
         // A button already swallowed by the window hook still owns its matching release.
@@ -1631,13 +1700,13 @@ void RelaySpeechSkip() {
         UseNativeUI("auto-manual-right");
         return;
     }
-    if (!CanKeepPointer() || !ActiveNpcSpeechSession() || player->GetTalkingWith() != manager->Npc || !gameMan) return;
-    auto* choice = manager->DlgChoice;
-    if (choice && HasRows(*choice) && ReadyToChoose(*choice)) return;
-
-    // The game manager handles this key by cancelling the current output unit.
-    // A generic callback dispatch can consume it before it reaches that handler.
-    gameMan->HandleEvent(MOUSE_BUTTONRIGHT);
+    const auto queued = std::exchange(queuedSpeechSkip, std::nullopt);
+    const auto current = queued ? CurrentSpeechOutput() : std::nullopt;
+    // Don't hand a press from an outgoing line to the next line, new choice
+    // list or speaker. A native duplicate cannot replay an accepted press.
+    if (!queued || current != queued) return;
+    nativeRightHandledThisPoll = true;
+    SkipSpeech(*current);
 }
 
 void __cdecl PollChoice();
@@ -1665,6 +1734,7 @@ void __cdecl PollChoice() {
     if (ui) ui->mouse.AfterNativePoll();
     sync();
     RelaySpeechSkip();
+    nativeRightHandledThisPoll = false;
 
     if (!ui || !ui->mouse.IsActive()) return;
     const auto actions = ui->mouse.Take();
@@ -1685,6 +1755,7 @@ void __cdecl PollChoice() {
 }
 
 void ResetSession() {
+    nativeRightHandledThisPoll = false;
     speechBounds.reset();
     miningRun.reset();
     bindings.clear();

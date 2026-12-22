@@ -226,6 +226,25 @@ struct oCMobInter {
     bool ready=true;
     bool IsInState(void*,int state){return ready && state==1;}
 } vein, otherVein;
+struct oCNpc;
+struct zCEventMessage {
+    virtual ~zCEventMessage() = default;
+};
+struct oCMsgConversation : zCEventMessage {
+    enum {EV_OUTPUT=4, EV_OUTPUTSVM=5, EV_OUTPUTSVM_OVERLAY=18};
+    int subtype=EV_OUTPUT;
+    bool running=false, deleted=false;
+    oCNpc* target{};
+    int GetSubType() const {return subtype;}
+    int IsDeleted() {return deleted;}
+    int IsInUse() {return running;}
+};
+template<class T> T* zDYNAMIC_CAST(zCEventMessage* event){return dynamic_cast<T*>(event);}
+struct EventManager {
+    std::vector<zCEventMessage*> messages;
+    int GetNumMessages() const {return static_cast<int>(messages.size());}
+    zCEventMessage* GetEventMessage(int i) {return messages[i];}
+};
 struct oCNpc{
     oCMobInter* mob{};
     oCNpc* talkingWith{};
@@ -234,6 +253,15 @@ struct oCNpc{
     int GetInstance(){return instance;}
     auto* GetInteractMob(){return mob;}
     auto* GetTalkingWith(){return talkingWith;}
+    EventManager events;
+    oCMsgConversation speech;
+    oCNpc* messageListener{};
+    bool cutscene=false;
+    int forceSkips=0;
+    EventManager* GetEM(int allocate) {assert(!allocate);return &events;}
+    bool IsInGlobalCutscene() const {return cutscene;}
+    zCEventMessage* GetTalkingWithMessage(oCNpc* listener) {return listener==messageListener ? &speech : nullptr;}
+    void StopRunningOU() {assert(speech.running);++forceSkips;speech.running=false;}
     struct {bool open=false; bool IsOpen(){return open;}} inventory2;
 } hero,npc;
 oCNpc* player=&hero;
@@ -270,7 +298,7 @@ struct CGameManager {
     int HandleEvent(int key) {
         assert(key==MOUSE_BUTTONRIGHT && hero.GetTalkingWith()==&npc);
         if (linesRemaining<=0) return 0;
-        --linesRemaining;
+        if (--linesRemaining==0) hero.speech.running=npc.speech.running=false;
         ++speechSkips;
         return 1;
     }
@@ -999,6 +1027,9 @@ int main(int argc, char** argv) {
         const int beforeEscape=nativeEsc;
         hero.talkingWith=&npc;
         gameMan->linesRemaining=2;
+        npc.speech.target=&hero;
+        npc.speech.running=true;
+        npc.events.messages={&npc.speech};
         auto* mouse=InventoryMouse::MouseEvents::active;
         mouse->InjectRight(cursor);
         assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && nativeRight==beforeNativeRight);
@@ -1091,15 +1122,18 @@ int main(int argc, char** argv) {
     assert(nativeHandlers==npcHandlers+1 && nativeLeft==nativeBeforeBusyClick);
     const int skipEsc=nativeEsc, skipRight=nativeRight, skipSpeech=gameMan->speechSkips;
     assert(DispatchInput(KEY_ESCAPE)==1 && nativeEsc==skipEsc+1);
-    assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && nativeRight==skipRight);
+    assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && nativeRight==skipRight+1); // No line: leave native input alone.
     hero.talkingWith=&npc;
     gameMan->linesRemaining=2;
+    hero.speech.target=&npc;
+    hero.speech.running=true;
+    hero.events.messages={&hero.speech};
     auto* speechMouse=InventoryMouse::MouseEvents::active;
     speechMouse->InjectRight(cursor);
     Tick(); Render();
     PollChoice();
     PollChoice();
-    assert(gameMan->speechSkips==skipSpeech+1 && gameMan->linesRemaining==1 && nativeRight==skipRight);
+    assert(gameMan->speechSkips==skipSpeech+1 && gameMan->linesRemaining==1 && nativeRight==skipRight+1);
     speechMouse->ReleaseRight();
 
     // A distinct double-click message after release is a fresh physical press.
@@ -1124,9 +1158,65 @@ int main(int argc, char** argv) {
     PollHook.ptr=[](){};
     speechMouse->ReleaseRight();
     PollChoice();
-    assert(gameMan->speechSkips==skipSpeech+2 && gameMan->linesRemaining==0 && nativeRight==skipRight);
+    assert(gameMan->speechSkips==skipSpeech+2 && gameMan->linesRemaining==0 && nativeRight==skipRight+1);
     hero.talkingWith=nullptr;
+
+    // The engine partner can be null during either side's real output.
+    // The callback must skip only its unique verified emitter, never its
+    // listener or a second message which arrived between press and poll.
+    nativeManager.DlgChoice=nullptr;
+    nativeManager.IsWaitingForScript=1;
+    nativeManager.IsWaitingForSelection=0;
+    for (auto* speaker : {&npc,&hero}) {
+        auto* listener=speaker==&npc ? &hero : &npc;
+        const int before= speaker->forceSkips;
+        const int other= listener->forceSkips;
+        speaker->speech.target=listener;
+        speaker->speech.running=true;
+        speaker->events.messages={&speaker->speech};
+        speechMouse->InjectRight(cursor);
+        speechMouse->ReleaseRight(); // Even if both edges arrive before the engine polls.
+        PollHook.ptr=[](){assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE);};
+        PollChoice();
+        PollHook.ptr=[](){};
+        assert(speaker->forceSkips==before+1 && listener->forceSkips==other);
+        assert(!speaker->speech.running);
+    }
+    const int fallbackBefore=hero.forceSkips;
+    hero.speech.running=true;
+    hero.speech.target=&npc;
+    speechMouse->InjectRight({-1,-1},WM_RBUTTONDOWN,false);
+    speechMouse->ReleaseRight(false);
+    assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && nativeRight==skipRight+2);
+    PollChoice(); // Click outside the client belongs to Windows/the native input path.
+    assert(hero.speech.running && hero.forceSkips==fallbackBefore);
+    npc.speech.running=true;
+    npc.speech.target=&hero;
+    speechMouse->InjectRight(cursor,WM_RBUTTONDOWN,false);
+    speechMouse->ReleaseRight(false);
+    PollChoice(); // Don't guess between two live emitting actors.
+    assert(hero.speech.running && npc.speech.running && hero.forceSkips==fallbackBefore);
+    npc.speech.running=false;
+
+    speechMouse->InjectRight(cursor);
+    speechMouse->ReleaseRight();
+    oCMsgConversation arrived;
+    arrived.target=&npc;
+    arrived.running=true;
+    hero.events.messages={&arrived};
+    PollChoice(); // One press is for one specific line, not the next in the queue.
+    assert(hero.forceSkips==fallbackBefore && arrived.running);
+    hero.events.messages={&hero.speech};
+    hero.speech.deleted=true;
+    speechMouse->InjectRight(cursor,WM_RBUTTONDOWN,false);
+    speechMouse->ReleaseRight(false);
+    PollChoice();
+    assert(hero.forceSkips==fallbackBefore);
+    hero.speech.deleted=false;
+    hero.speech.running=false;
     assert(PointerActive() && !input.enabled);
+    nativeManager.IsWaitingForScript=0;
+    nativeManager.IsWaitingForSelection=1;
     nativeManager.DlgChoice=outgoing;
     drawNativeList=true;
     const auto beforeNested=ui->mouse.Position();
@@ -1165,8 +1255,8 @@ int main(int argc, char** argv) {
     hero.talkingWith=&npc;
     gameMan->linesRemaining=2;
     auto* choiceMouse=InventoryMouse::MouseEvents::active;
-    choiceMouse->InjectRight(cursor);
-    choiceMouse->ReleaseRight();
+    choiceMouse->InjectRight(cursor,WM_RBUTTONDOWN,false);
+    choiceMouse->ReleaseRight(false);
     PollChoice();
     assert(gameMan->speechSkips==beforeChoiceRight && gameMan->linesRemaining==2);
     assert(nativeRight==beforeChoiceNativeRight && nativeHandlers==npcHandlers+1);
