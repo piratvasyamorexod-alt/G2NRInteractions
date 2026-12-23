@@ -10,6 +10,7 @@
 #define __cdecl
 #define SIGNATURE_OF(...) nullptr
 #define GOTHIC_NAMESPACE mock
+#define G2NRI_LIFECYCLE_TEST
 namespace Union {
 enum class HookType {Hook_Detours};
 template<class T> struct Hook {
@@ -46,6 +47,7 @@ struct RECT{int left,top,right,bottom;};
 struct CURSORINFO{unsigned cbSize,flags;void* hCursor;};
 struct zCCSCamera { static inline int playing = 0; };
 bool focus=true, down=false, rightDown=false, deviceRightDown=false;
+bool recipeTestVmIdle=true;
 std::uint64_t now=0;
 std::uint64_t GetTickCount64(){return now;}
 int nativeHandlers=0;
@@ -340,6 +342,7 @@ struct Symbol{
     int base=-1;
     bool HasFlag(int flag){return (flags&flag)!=0;}
     void GetValue(int& out,int index){out=ints.empty()?value:ints.at(index);}
+    void SetValue(int in,int index){if (ints.empty())value=in;else ints.at(index)=in;}
     void GetValue(zSTRING& out,int){out=string;}
     void GetStackPos(int& out,int){out=value;}
 };
@@ -2032,6 +2035,71 @@ int main(int argc, char** argv) {
         recipeCode[recipeCardGeometryScripts[1].offset]^=1;
         Render();
         assert(frame && frame->panel.abovePreview);
+
+        // Synthetic exact literal and fingerprint pair exercise the real lease,
+        // never any stock game bytecode beyond the 13-byte cache reset shape.
+        const auto installLayoutOperand=[&](bool alt) {
+            installCore(alt);
+            auto* show=recipeCode.data()+recipeScripts[0].offset+(alt?15:0);
+            show[recipeDivisorOpcode]=64;
+            std::copy(std::begin(oldRecipeDivisor),std::end(oldRecipeDivisor),show+recipeDivisorOperand);
+            const auto tail=alt?std::array<unsigned char,5>{3,14,5,11,56}
+                : std::array<unsigned char,5>{0,206,150,71,59};
+            std::copy(tail.begin(),tail.end(),show+320);
+            const std::array<unsigned char,13> resetCode{0x40,1,0,0,0,0x1f,0x41,0xde,0x4c,2,0,9,0x3c};
+            const int resetOffset=recipeCardReset.offset+(alt?15:0);
+            std::copy(resetCode.begin(),resetCode.end(),recipeCode.begin()+resetOffset);
+            parser->symbols[recipeCardReset.symbol]={zPAR_TYPE_FUNC,0,resetOffset,zPAR_FLAG_CONST,{}};
+            return show;
+        };
+        auto* body=installLayoutOperand(false);
+        var("CRAFTINGVIEWLASTCHOICE",1,true);
+        const auto beforeSelected=View().ChoiceSelected;
+        recipeTestVmIdle=false;
+        SyncRecipeLayout();
+        assert(!recipeLayoutLease && body[recipeDivisorOperand]==4);
+        recipeTestVmIdle=true;
+        SyncRecipeLayout(); Render();
+        assert(recipeLayoutLease && body[recipeDivisorOperand]==254);
+        assert(frame && frame->panel.belowPreview && frame->recipeCard);
+        assert(frame->panel.frame.y>=frame->recipeCard->Bottom()+6);
+        for (const auto& [w,h] : {std::pair{1090,662},std::pair{1456,936},std::pair{1920,1080},std::pair{2560,1440}}) {
+            screen->psizex=w; screen->psizey=h; Render();
+            assert(recipeLayoutLease && frame && frame->panel.belowPreview && frame->recipeCard);
+            assert(frame->panel.frame.y>=frame->recipeCard->Bottom()+6 && frame->panel.frame.Bottom()<=h);
+            const auto moved=NativePreviewCardBounds(w,h,ogame->hpBar->vsizex,true);
+            assert(moved && *moved==*frame->recipeCard);
+            auto many=BuildPanel(w,h,17,longRecipeList,-1,measureMock,0,0,0,moved,true);
+            assert(many && many->capacity>=6 && many->frame.y==moved->Bottom()+6);
+            const auto row=many->Row(4);
+            assert(many->Hit({row.x+3,row.y+1})==4);
+        }
+        screen->psizex=beforeW; screen->psizey=beforeH; Render();
+        const auto moved=*frame->recipeCard;
+        card.pposx=moved.x;card.pposy=moved.y;card.psizex=moved.w;card.psizey=moved.h;
+        var("CRAFTINGVIEW_DLG",cardSkinHandle,true);
+        var("CRAFTINGVIEW_ISOPEN",1,true);
+        var("CRAFTINGVIEW_RENDERDLG",1,true);
+        var("CRAFTINGVIEWLASTCHOICE",beforeSelected,true);
+        rendering=true;ObserveRelocatedRecipeCard(&card);rendering=false;
+        Render();
+        assert(recipeLayoutLease->observed && frame && frame->panel.belowPreview);
+        const auto escCount=nativeEsc;
+        auto* recipeMouse=InventoryMouse::MouseEvents::active;
+        recipeMouse->InjectRight(cursor);
+        PollGetKeyHook.ptr=[](zCInput_Win32*,void*,int,int){return static_cast<unsigned short>(0);};
+        PollHook.ptr=[](){const auto key=ReadPollKey(&input,nullptr,1,1);if(key)InputHook(key);};
+        PollChoice();recipeMouse->ReleaseRight(); PollChoice();Render();
+        assert(nativeEsc==escCount+1 && frame && frame->interactive && handoff.OwnsUI() && frame->panel.belowPreview);
+        PollHook.ptr=[](){};
+        focus=false; PollChoice();Tick();Render();
+        assert(recipeLayoutLease && !PointerActive() && handoff.OwnsUI());
+        focus=true;Tick();Render();PollChoice();
+        assert(recipeLayoutLease && frame && frame->interactive && PointerActive() && View().ChoiceSelected==beforeSelected);
+        ReleaseRecipeLayout(true);
+        assert(!recipeLayoutLease && body[recipeDivisorOperand]==4 && ScriptInt("CRAFTINGVIEWLASTCHOICE",true)==-1);
+        var("CRAFTINGVIEW_ISOPEN",0,true);var("CRAFTINGVIEW_DLG",0,true);var("CRAFTINGVIEW_RENDERDLG",0,true);
+        installCore(false); Render();
 
         // An unknown recipe card script must leave the entire screen native.
         recipeCode[recipeScripts[0].offset]^=1;

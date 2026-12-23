@@ -89,3 +89,5 @@ Archolos 2.0.1: on supported recipe screens, a taller scrollable list sits above
 Inside an active dialogue, right-click follows the exact same native Escape event path as the keyboard. It never uses a separate speech skip; repeats, release and duplicate window/engine reports do not send another Escape. Combat, inventory, trade, menus and ordinary mouse input outside dialogue are unchanged.
 
 Right mouse uses the same native Escape callback without forfeiting ordinary dialogue presentation, and a focus loss temporarily suspends the pointer even in self dialogues.
+
+Verified Archolos recipe stations use their shared native preview coordinate for an upper preview and a scrollable lower list. The runtime positioning operand is restored on departure, and unknown or too-small layouts retain their original safe arrangement. The card model, ingredients, colours and tabs always remain native.

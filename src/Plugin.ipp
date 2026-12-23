@@ -5,6 +5,10 @@
 
 #include <array>
 #include <cstdio>
+#include <cstring>
+#if defined(_MSC_VER) && !defined(G2NRI_LIFECYCLE_TEST)
+#include <intrin.h>
+#endif
 #include <span>
 #include <memory>
 #include <utility>
@@ -158,6 +162,29 @@ enum class EngineRightPress { Up, Forwarded, Escape };
 EngineRightPress engineRightPress = EngineRightPress::Up;
 bool awaitingPollKey = false;
 bool keyboardHighlight = true;
+struct RecipeLayoutLease {
+    const void* scriptOwner;
+    const void* storage;
+    const void* symbol;
+    int offset, width, height, nativeBarWidth;
+    const oCWorld* world;
+    const Manager* manager;
+    const oCMobInter* mob;
+    bool observed = false;
+};
+std::optional<RecipeLayoutLease> recipeLayoutLease;
+bool recipeLayoutRestorePending=false;
+constexpr int recipeDivisorOpcode = 56, recipeDivisorOperand = 57;
+constexpr unsigned char oldRecipeDivisor[]{4,0,0,0};
+constexpr unsigned char upperRecipeDivisor[]{254,255,255,255}; // signed -2
+bool RecipeLayoutOwns(const unsigned char* body, int offset) {
+    return recipeLayoutLease && parser && recipeLayoutLease->scriptOwner == parser
+        && recipeLayoutLease->storage == parser->stack.stack
+        && recipeLayoutLease->offset == offset && body[recipeDivisorOpcode] == 64
+        && std::memcmp(body+recipeDivisorOperand, upperRecipeDivisor, sizeof upperRecipeDivisor) == 0;
+}
+void SyncRecipeLayout();
+void ReleaseRecipeLayout(bool requestRefresh);
 
 struct Binding { int row, instance, action, order; std::string text; };
 std::vector<Binding> bindings;
@@ -876,6 +903,19 @@ std::optional<Box> RecipeStackedCard() {
         variants = MatchRecipeScript(script, variants);
         if (!variants) return std::nullopt;
     }
+    if (recipeLayoutLease && parser && recipeLayoutLease->scriptOwner == parser
+        && recipeLayoutLease->storage == parser->stack.stack
+        && recipeLayoutLease->width == screen->psizex && recipeLayoutLease->height == screen->psizey
+        && recipeLayoutLease->nativeBarWidth == ogame->hpBar->vsizex
+        && recipeLayoutLease->world == ogame->GetGameWorld() && recipeLayoutLease->manager == manager
+        && player && recipeLayoutLease->mob == player->GetInteractMob()) {
+        // Until the actual native background draws at the new location, leave
+        // the lower list clear of both card positions during the rebuild.
+        if (recipeLayoutLease->observed || ScriptInt("CRAFTINGVIEW_ISOPEN",true)==0)
+            return NativePreviewCardBounds(screen->psizex,screen->psizey,ogame->hpBar->vsizex,true);
+        return std::nullopt;
+    }
+    if (recipeLayoutRestorePending && ScriptInt("CRAFTINGVIEW_ISOPEN",true)==1) return std::nullopt;
     return box;
 }
 
@@ -1356,9 +1396,13 @@ unsigned MatchRecipeScript(const RecipeFingerprint& function, unsigned variants)
         && body[endOp] == 75 && word(endOp + 1) == static_cast<std::uint32_t>(offset + resumeAt);
     auto raw = std::uint32_t{2166136261u};
     auto canonical = raw;
+    const bool ownLayout = std::string_view(function.symbol) == "CRAFTINGVIEW_SHOW"
+        && function.length >= recipeDivisorOperand + 4 && RecipeLayoutOwns(body, offset);
     for (int i = 0; i < function.length; ++i) {
         const auto token = normalized && i >= whileOp && i < whileOp + 5 ? sourceWhile[i - whileOp]
-            : normalized && i >= endOp && i < endOp + 5 ? sourceEnd[i - endOp] : body[i];
+            : normalized && i >= endOp && i < endOp + 5 ? sourceEnd[i - endOp]
+            : ownLayout && i >= recipeDivisorOperand && i < recipeDivisorOperand + 4
+                ? oldRecipeDivisor[i - recipeDivisorOperand] : body[i];
         raw = (raw ^ body[i]) * 16777619u;
         canonical = (canonical ^ token) * 16777619u;
     }
@@ -1367,6 +1411,163 @@ unsigned MatchRecipeScript(const RecipeFingerprint& function, unsigned variants)
     if (!(found & variants))
         TraceRecipeFingerprintOnce(function, found ? "mixed-profile" : "hash", offset, raw, canonical, variants);
     return found & variants;
+}
+
+// Inspect the bounded current-thread SEH chain. Archolos Ikarus owns the
+// native DoStack frame; no VM hook or script invocation is used here.
+bool RecipeLayoutVmIdle() {
+#if defined(G2NRI_LIFECYCLE_TEST)
+    return recipeTestVmIdle;
+#elif defined(_MSC_VER) && defined(_M_IX86)
+    const auto* entry = reinterpret_cast<const unsigned char*>(0x00791960);
+    constexpr unsigned char before[]{0x6a,0xff,0x68};
+    constexpr unsigned char after[]{0x64,0xa1,0,0,0,0,0x50,0x64,0x89,0x25,0,0,0,0};
+    if (std::memcmp(entry,before,sizeof before) || std::memcmp(entry+7,after,sizeof after)) return false;
+    std::uint32_t handler=0;
+    std::memcpy(&handler,entry+3,sizeof handler);
+    if (!handler) return false;
+    const auto top=__readfsdword(4), limit=__readfsdword(8);
+    if (top<=limit || top-limit<8) return false;
+    auto at=__readfsdword(0);
+    for (unsigned depth=0;depth<512;++depth) {
+        if (at==UINT32_MAX) return true;
+        if (at<limit || at>top-8 || (at&3)) return false;
+        std::uint32_t record[2]{};
+        std::memcpy(record,reinterpret_cast<const void*>(static_cast<std::uintptr_t>(at)),sizeof record);
+        if (record[1]==handler || record[1]==0x0082a880u || record[0]<=at) return false;
+        at=record[0];
+    }
+    return false;
+#else
+    return false;
+#endif
+}
+
+constexpr RecipeFingerprint recipeCardReset{{"CRAFTINGVIEW_RESET",11088625,13,0x30e9fb7bu},0,0};
+bool RecipeRefreshAvailable() {
+    return ScriptInt("CRAFTINGVIEWLASTCHOICE",true).has_value() && MatchRecipeScript(recipeCardReset,recipeEither);
+}
+void RequestRecipeCardRefresh() {
+    if (RecipeRefreshAvailable()) {
+        // Exactly the stock RESET action: invalidate a presentation cache,
+        // never the native selected row or amount, and do not call the VM.
+        int reset=-1;
+        parser->GetSymbol(zSTRING("CRAFTINGVIEWLASTCHOICE"))->SetValue(reset,0);
+    }
+}
+unsigned char* CurrentRecipeLiteralBody() {
+    if (!parser) return nullptr;
+    auto* symbol=parser->GetSymbol(zSTRING("CRAFTINGVIEW_SHOW"));
+    if (!symbol || symbol->type!=zPAR_TYPE_FUNC || !symbol->HasFlag(zPAR_FLAG_CONST)
+        || symbol->HasFlag(zPAR_FLAG_CLASSVAR) || symbol->ele!=3) return nullptr;
+    int offset=-1;
+    symbol->GetStackPos(offset,0);
+    const auto& stack=parser->stack;
+    if (!stack.stack || offset<0 || stack.stacksize<411 || offset>stack.stacksize-411) return nullptr;
+    return reinterpret_cast<unsigned char*>(stack.stack+offset);
+}
+void ReleaseRecipeLayout(bool requestRefresh) {
+    if (!recipeLayoutLease) return;
+    if (!parser || recipeLayoutLease->scriptOwner!=parser || recipeLayoutLease->storage!=parser->stack.stack) {
+        recipeLayoutLease.reset();recipeLayoutRestorePending=false;
+        return;
+    }
+    if (!RecipeLayoutVmIdle()) return;
+    const auto* symbol=parser->GetSymbol(zSTRING("CRAFTINGVIEW_SHOW"));
+    auto* body=CurrentRecipeLiteralBody();
+    if (body && symbol==recipeLayoutLease->symbol && RecipeLayoutOwns(body,recipeLayoutLease->offset)
+        && body==reinterpret_cast<unsigned char*>(parser->stack.stack+recipeLayoutLease->offset)) {
+        // Exact owned operand, same parser storage and function identity.
+        std::memcpy(body+recipeDivisorOperand,oldRecipeDivisor,sizeof oldRecipeDivisor);
+        recipeLayoutRestorePending=requestRefresh && ScriptInt("CRAFTINGVIEW_ISOPEN",true)==1;
+        if (recipeLayoutRestorePending) RequestRecipeCardRefresh();
+        TraceChoice("recipe-layout-restored",manager);
+    }
+    recipeLayoutLease.reset();
+}
+bool RecipeLayoutFits(Box box) {
+    const auto& view=*manager->DlgChoice;
+    if (!HasRows(view)) return false;
+    std::vector<std::string> rows;
+    for (int i=0;i<view.Choices;++i) {
+        const auto* row=view.ListTextLines[i];
+        if (!row || row->Text.Length()>1024) return false;
+        rows.emplace_back(row->Text.ToChar());
+    }
+    const auto measure=[&](std::string_view text) {
+        return view.ViewFont.Font->GetFontX(zSTRING(std::string(text).c_str()));
+    };
+    return BuildPanel(screen->psizex,screen->psizey,view.ViewFont.Font->GetFontY(),
+        rows,-1,measure,SubtitleCeiling(),0,0,box,true).has_value();
+}
+void SyncRecipeLayout() {
+    if (!recipeLayoutLease && (!parser || !HasArcholosDialogueScripts())) return;
+    if (!RecipeLayoutVmIdle()) return;
+    if (ScriptInt("CRAFTINGVIEW_ISOPEN",true)!=1) recipeLayoutRestorePending=false;
+    const bool live=!finalShutdown && !loadDepth && parser && ogame && player && screen && zrenderer
+        && ogame->hpBar && manager && ActiveChoiceSession() && manager->Npc==player
+        && player->GetInteractMob() && manager->DlgChoice && manager->DlgChoice!=manager->DlgStatus
+        && !manager->IsWaitingForEnd && !manager->IsWaitingForClose && !miningRun
+        && handoff.OwnsUI() && HasArcholosDialogueScripts() && !OtherUiOwnsInput();
+    if (!live) {ReleaseRecipeLayout(true);return;}
+    if (!HasFocus() || ogame->IsOnPause()) return;
+    const auto box=NativePreviewCardBounds(screen->psizex,screen->psizey,ogame->hpBar->vsizex,true);
+    if (!box || ArcholosListOverlay()!=ArcholosList::Recipe || !RecipeLayoutFits(*box)
+        || !RecipeRefreshAvailable()) {ReleaseRecipeLayout(true);return;}
+    auto variants=recipeEither;
+    for (const auto& script:recipeScripts) variants=MatchRecipeScript(script,variants);
+    for (const auto& script:recipeCardGeometryScripts) variants=MatchRecipeScript(script,variants);
+    if (!variants) {ReleaseRecipeLayout(true);return;}
+    auto* body=CurrentRecipeLiteralBody();
+    if (!body) {ReleaseRecipeLayout(true);return;}
+    const auto offset=static_cast<int>(body-reinterpret_cast<unsigned char*>(parser->stack.stack));
+    if (recipeLayoutLease && RecipeLayoutOwns(body,offset)) {
+        auto& lease=*recipeLayoutLease;
+        if (lease.world==ogame->GetGameWorld() && lease.manager==manager && lease.mob==player->GetInteractMob()) {
+            if (lease.width!=screen->psizex || lease.height!=screen->psizey || lease.nativeBarWidth!=ogame->hpBar->vsizex) {
+                lease.width=screen->psizex;lease.height=screen->psizey;lease.nativeBarWidth=ogame->hpBar->vsizex;
+                lease.observed=false;
+                RequestRecipeCardRefresh();
+            }
+            return;
+        }
+    }
+    ReleaseRecipeLayout(true);
+    if (recipeLayoutLease || body[recipeDivisorOpcode]!=64
+        || std::memcmp(body+recipeDivisorOperand,oldRecipeDivisor,sizeof oldRecipeDivisor)) return;
+    // The audited SHOW has one divisor used by all native card layers.
+    // 4 -> -2 moves its center from H*5/8 to H/4. The native HIDE/SHOW
+    // rebuild retains actual ingredient colours, texts, item rendering and tabs.
+    recipeLayoutLease=RecipeLayoutLease{parser,parser->stack.stack,parser->GetSymbol(zSTRING("CRAFTINGVIEW_SHOW")),
+        offset,screen->psizex,screen->psizey,ogame->hpBar->vsizex,ogame->GetGameWorld(),manager,player->GetInteractMob(),false};
+    recipeLayoutRestorePending=false;
+    std::memcpy(body+recipeDivisorOperand,upperRecipeDivisor,sizeof upperRecipeDivisor);
+    if (ScriptInt("CRAFTINGVIEW_ISOPEN",true)==1) RequestRecipeCardRefresh();
+    TraceChoice("recipe-layout-relocated",manager);
+}
+void ObserveRelocatedRecipeCard(zCView* self) {
+    if ((!recipeLayoutLease && !recipeLayoutRestorePending) || !rendering || !self || self==screen
+        || !screen || !ogame || !ogame->hpBar || ScriptInt("CRAFTINGVIEW_ISOPEN",true)!=1) return;
+    const auto handle=ScriptInt("CRAFTINGVIEW_DLG",true);
+    if (!handle || !*handle || static_cast<std::uint32_t>(*handle)
+        !=static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(self))) return;
+    const Box actual{self->pposx,self->pposy,self->psizex,self->psizey};
+    if (!recipeLayoutLease) {
+        const auto stock=NativePreviewCardBounds(screen->psizex,screen->psizey,ogame->hpBar->vsizex);
+        if (stock && MatchesPreviewCardBounds(actual,*stock)) {recipeLayoutRestorePending=false;InvalidateChoice();}
+        return;
+    }
+    if (!player || !manager || recipeLayoutLease->world!=ogame->GetGameWorld()
+        || recipeLayoutLease->manager!=manager || recipeLayoutLease->mob!=player->GetInteractMob()
+        || recipeLayoutLease->width!=screen->psizex || recipeLayoutLease->height!=screen->psizey
+        || recipeLayoutLease->nativeBarWidth!=ogame->hpBar->vsizex
+        || recipeLayoutLease->scriptOwner!=parser || !parser
+        || recipeLayoutLease->storage!=parser->stack.stack) return;
+    const auto upper=NativePreviewCardBounds(screen->psizex,screen->psizey,ogame->hpBar->vsizex,true);
+    const bool observed=upper && MatchesPreviewCardBounds(actual,*upper);
+    if (observed!=recipeLayoutLease->observed) {
+        recipeLayoutLease->observed=observed;InvalidateChoice();
+    }
 }
 
 std::string MiningCounterName(const MiningProfile& mine, std::size_t index) {
@@ -1607,9 +1808,12 @@ bool PrepareChoice(zCViewDialogChoice& view) {
             const auto mining = CurrentMining(view, false);
             const int tabWidth = mining ? measure(MiningLabel(mining->profile)) : 0;
             if (recipeCard) {
-                if (auto upper = BuildPanel(screen->psizex, screen->psizey, chosen->GetFontY(), choices,
-                                            exit, measure, ceiling, tabWidth, *recipeTop, recipeCard))
-                    return upper;
+                const auto shifted=ogame && ogame->hpBar
+                    ? NativePreviewCardBounds(screen->psizex,screen->psizey,ogame->hpBar->vsizex,true) : std::nullopt;
+                const bool underCard=recipeLayoutLease && shifted==recipeCard;
+                if (auto stacked=BuildPanel(screen->psizex,screen->psizey,chosen->GetFontY(),choices,
+                                            exit,measure,ceiling,tabWidth,*recipeTop,recipeCard,underCard))
+                    return stacked;
             }
             auto panel = BuildPanel(screen->psizex, screen->psizey, chosen->GetFontY(), choices,
                                     exit, measure, ceiling, tabWidth, *recipeTop);
@@ -1823,6 +2027,7 @@ void __fastcall TrackManager(Manager* self, void* edx) {
         return;
     }
     manager = self;
+    SyncRecipeLayout();
     UpdateHook(self, edx);
     if (finalShutdown || SuspendUnfocusedDialogue()) return;
     auto* choice = self->DlgChoice;
@@ -2210,7 +2415,7 @@ void __fastcall PrepareSpeech(zCView* self, void* edx, const zSTRING& speaker, c
 // -> DrawItems -> Blit. Its labels, arrows and 3D item are separate draws.
 bool VerifiedRecipeCardView(zCView* self) {
     if (finalShutdown || loadDepth || !rendering || !frame || !frame->interactive
-        || !frame->panel.abovePreview || !frame->recipeCard || frame->archolosList != ArcholosList::Recipe
+        || (!frame->panel.abovePreview && !frame->panel.belowPreview) || !frame->recipeCard || frame->archolosList != ArcholosList::Recipe
         || !ogame || !screen || !zrenderer || !manager || !manager->DlgChoice || !self || self == screen
         || !self->backTex || (self->owner && self->owner != screen)) return false;
     const auto handle = ScriptInt("CRAFTINGVIEW_DLG", true);
@@ -2232,6 +2437,7 @@ void __fastcall PaintSpeechFrame(zCView*, void*);
 auto SpeechFrameHook = Union::CreateHook(SIGNATURE_OF(&zCView::Blit),
     &PaintSpeechFrame, Union::HookType::Hook_Detours);
 void __fastcall PaintSpeechFrame(zCView* self, void* edx) {
+    ObserveRelocatedRecipeCard(self);
     if (VerifiedRecipeCardView(self)) {
         if (auto* view = EnsureVisuals(); view && view->color.backTex) {
             const Box card{self->pposx, self->pposy, self->psizex, self->psizey};
@@ -2285,6 +2491,7 @@ void __fastcall GameRender(oCGame* game, void* edx) {
     }
     const bool outer = !rendering && game == ogame;
     if (outer) {
+        SyncRecipeLayout();
         SuspendUnfocusedDialogue();
         rendering = true;
         drewChoice = false;
@@ -2322,8 +2529,6 @@ std::optional<DialogueEscapeTarget> CurrentDialogueEscapeTarget() {
     if (manager->Npc == player) {
         if (!mob || manager->IsWaitingForEnd || manager->IsWaitingForClose
             || (!visibleChoices && !manager->IsWaitingForScript && !miningRun)) return std::nullopt;
-    } else if (!visibleChoices && player->GetTalkingWith() != manager->Npc) {
-        return std::nullopt;
     }
 
     auto* speech = ogame->array_view[oCGame::GAME_VIEW_CONVERSATION];
@@ -2350,7 +2555,8 @@ std::optional<DialogueEscapeTarget> CurrentDialogueEscapeTarget() {
     }
     const bool speechInFlight = output[0] || output[1];
     if (manager->Npc != player && !visibleChoices
-        && !speechInFlight && !line && !manager->IsWaitingForScript) return std::nullopt;
+        && ((player->GetTalkingWith()!=manager->Npc && !(speechInFlight && line))
+            || (!speechInFlight && !line && !manager->IsWaitingForScript))) return std::nullopt;
     // A native active output is more stable than the rebuilt subtitle line.
     return DialogueEscapeTarget{manager, ogame->GetGameWorld(), player, manager->Npc, mob,
         view, manager->Info, !speechInFlight && line ? line->GetData() : nullptr, output, choiceGeneration, manager->Mode};
@@ -2536,6 +2742,7 @@ void __cdecl PollChoice() {
         SyncPointer();
     };
     sync();
+    SyncRecipeLayout();
     const bool priorRead = std::exchange(awaitingPollKey, true);
     PollHook();
     const bool bypassedStockRead = awaitingPollKey;
@@ -2568,6 +2775,7 @@ void __cdecl PollChoice() {
 }
 
 void ResetSession() {
+    ReleaseRecipeLayout(false);
     recipeProof.reset();
     pendingDialogueEscapes.clear();
     // A held physical press must stay consumed until release even on load.

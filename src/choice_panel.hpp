@@ -51,7 +51,7 @@ struct ChoiceHighlight {
 };
 
 struct Panel {
-    bool abovePreview = false;
+    bool abovePreview = false, belowPreview = false;
     Box frame, close, miningTab;
     int padding = 0, rowHeight = 0, capacity = 0;
     int offset = 0, exit = -1;
@@ -165,7 +165,7 @@ inline std::optional<int> RecipeListTop(int width, int height, int nativeBarWidt
     return safe;
 }
 
-inline std::optional<Box> NativePreviewCardBounds(int width, int height, int nativeBarWidth) {
+inline std::optional<Box> NativePreviewCardBounds(int width, int height, int nativeBarWidth, bool upperCard = false) {
     // CraftingView creates a centered 800x200-pixel frame at its own UI
     // scale. Keep the renderer's native coordinates; position our list around it.
     if (width < 1000 || width > 16384 || height < 640 || height > 16384
@@ -173,7 +173,7 @@ inline std::optional<Box> NativePreviewCardBounds(int width, int height, int nat
     const int baseVirtual = (180 * 8192 + width / 2) / width;
     const int cardWidth = (800 * nativeBarWidth + baseVirtual / 2) / baseVirtual;
     const int cardHeight = (200 * nativeBarWidth + baseVirtual / 2) / baseVirtual;
-    const int y = height / 2 + (height / 4) / 2 - cardHeight / 2;
+    const int y = height / 2 + (upperCard ? -(height / 2) / 2 : (height / 4) / 2) - cardHeight / 2;
     const int margin = std::clamp(height / 100, 8, 24);
     if (cardWidth < 340 || cardWidth > width - 2 * margin || cardHeight < 68
         || y < margin || y + cardHeight > height - margin) return std::nullopt;
@@ -193,18 +193,19 @@ template<class Measure>
 std::optional<Panel> BuildPanel(int width, int height, int fontHeight,
                                 const std::vector<std::string>& choices, int exit, Measure measure,
                                 int subtitleCeiling = 0, int miningTabTextWidth = 0, int previewTop = 0,
-                                std::optional<Box> stackedCard = std::nullopt) {
+                                std::optional<Box> stackedCard = std::nullopt, bool underCard = false) {
     if (width < 400 || height < 300 || fontHeight < 6 || fontHeight > 64 || choices.empty()) return std::nullopt;
     Panel panel;
     panel.exit = exit;
     panel.padding = std::clamp(height / 100, 8, 15);
     panel.rowHeight = fontHeight + 5;
-    if (stackedCard && (miningTabTextWidth || stackedCard->h < 190 || stackedCard->w < 340
+    if (stackedCard && (miningTabTextWidth || stackedCard->h < (underCard ? 68 : 190) || stackedCard->w < 340
         || stackedCard->x < 0 || stackedCard->Right() > width || stackedCard->y < 0
         || stackedCard->h <= 0 || stackedCard->Bottom() > height
         || (subtitleCeiling > 0 && subtitleCeiling < stackedCard->Bottom())))
         return std::nullopt;
-    panel.abovePreview = stackedCard.has_value();
+    panel.abovePreview = stackedCard.has_value() && !underCard;
+    panel.belowPreview = stackedCard.has_value() && underCard;
     const int panelWidth = stackedCard ? stackedCard->w : std::clamp(width * 3 / 5, 340, 820);
     const int textWidth = panelWidth - 2 * panel.padding - 22 - (exit >= 0 ? panel.rowHeight : 0);
     for (int choice = 0; choice < static_cast<int>(choices.size()); ++choice) {
@@ -235,8 +236,9 @@ std::optional<Panel> BuildPanel(int width, int height, int fontHeight,
     int floor = height - (std::clamp(height / 18, 35, 72) + std::clamp(height / 60, 8, 28) + 32);
     if (subtitleCeiling > 0) floor = (std::min)(floor, subtitleCeiling);
     // Reserve the few pixels of virtual/pixel rounding around the native card.
-    if (stackedCard) floor = stackedCard->y - 6;
-    const int usable = stackedCard ? floor - std::clamp(height / 10, 48, 120)
+    if (stackedCard && !underCard) floor = stackedCard->y - 6;
+    const int usable = stackedCard ? (underCard ? floor - (stackedCard->Bottom() + 6)
+        : floor - std::clamp(height / 10, 48, 120))
         : (std::min)(height / 3, floor - (std::max)(height / 2, previewTop));
     const int tabHeight = miningTabTextWidth > 0 ? panel.rowHeight + 4 : 0;
     panel.capacity = (std::min)({static_cast<int>(panel.lines.size()), stackedCard ? 12 : 9,
@@ -246,7 +248,7 @@ std::optional<Panel> BuildPanel(int width, int height, int fontHeight,
         return std::nullopt;
     const int panelHeight = panel.capacity * panel.rowHeight + 2 * panel.padding;
     panel.frame = {stackedCard ? stackedCard->x : (width - panelWidth) / 2,
-                   floor - panelHeight, panelWidth, panelHeight};
+                   stackedCard && underCard ? stackedCard->Bottom() + 6 : floor - panelHeight, panelWidth, panelHeight};
     if (exit >= 0) {
         panel.close = {panel.frame.Right() - panel.padding - panel.rowHeight,
                        panel.frame.y + panel.padding, panel.rowHeight, panel.rowHeight};
