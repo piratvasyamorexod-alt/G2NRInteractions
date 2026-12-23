@@ -181,12 +181,12 @@ inline std::optional<Box> NativePreviewCardBounds(int width, int height, int nat
 }
 
 inline bool MatchesPreviewCardBounds(Box native, Box expected) {
-    const auto near = [](int a, int b) {
+    const auto withinPreviewPixels = [](int a, int b) {
         const auto delta = static_cast<long long>(a) - b;
         return delta >= -6 && delta <= 6; // Pixel/virtual rounding, not a rescale.
     };
-    return near(native.x, expected.x) && near(native.y, expected.y)
-        && near(native.w, expected.w) && near(native.h, expected.h);
+    return withinPreviewPixels(native.x, expected.x) && withinPreviewPixels(native.y, expected.y)
+        && withinPreviewPixels(native.w, expected.w) && withinPreviewPixels(native.h, expected.h);
 }
 
 template<class Measure>
