@@ -2473,6 +2473,14 @@ void SyncPreviewHover(zCViewDialogChoice& choice, std::optional<Point> point) {
     if (row && *row >= 0 && *row < choice.Choices && *row != choice.ChoiceSelected) choice.Select(*row);
 }
 
+bool DialogueRightHeld() {
+    // DirectInput exclusive input and some wrappers need not mirror their
+    // held button into Win32. Ignore an old cached device state when our
+    // cursor lease has disabled the engine mouse.
+    return HasFocus() && ((GetAsyncKeyState(VK_RBUTTON) & 0x8000)
+        || (zinput && zinput->GetDeviceEnabled(zINPUT_MOUSE) && zinput->GetMouseButtonPressedRight()));
+}
+
 void RelayDialogueEscapes() {
     const auto pending = std::exchange(pendingDialogueEscapes, {});
     for (const auto& target : pending) {
@@ -2508,7 +2516,7 @@ void __cdecl PollChoice() {
     if (ui) ui->mouse.AfterNativePoll();
     sync();
     RelayDialogueEscapes();
-    if (!(GetAsyncKeyState(VK_RBUTTON) & 0x8000)) engineRightPress = EngineRightPress::Up;
+    if (!DialogueRightHeld()) engineRightPress = EngineRightPress::Up;
 
     if (!ui || !ui->mouse.IsActive()) return;
     const auto actions = ui->mouse.Take();
@@ -2533,7 +2541,7 @@ void ResetSession() {
     recipeProof.reset();
     pendingDialogueEscapes.clear();
     // A held physical press must stay consumed until release even on load.
-    if (engineRightPress == EngineRightPress::Up && (GetAsyncKeyState(VK_RBUTTON) & 0x8000))
+    if (engineRightPress == EngineRightPress::Up && DialogueRightHeld())
         engineRightPress = EngineRightPress::Forwarded;
     speechBounds.reset();
     miningRun.reset();

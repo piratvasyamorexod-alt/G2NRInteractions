@@ -45,7 +45,7 @@ struct POINT{int x,y;};
 struct RECT{int left,top,right,bottom;};
 struct CURSORINFO{unsigned cbSize,flags;void* hCursor;};
 struct zCCSCamera { static inline int playing = 0; };
-bool focus=true, down=false, rightDown=false;
+bool focus=true, down=false, rightDown=false, deviceRightDown=false;
 std::uint64_t now=0;
 std::uint64_t GetTickCount64(){return now;}
 int nativeHandlers=0;
@@ -55,6 +55,7 @@ int nativeCursorCount=-1, cursorWarps=0, deviceChanges=0, deviceReleases=0;
 bool useSystemCursor=false;
 struct zCInput {
     bool enabled=true;
+    int GetMouseButtonPressedRight(){return deviceRightDown;}
     int GetDeviceEnabled(int device){assert(device==zINPUT_MOUSE);return enabled;}
     void SetDeviceEnabled(int device,int on){assert(device==zINPUT_MOUSE);enabled=on!=0;++deviceChanges;}
 };
@@ -1458,13 +1459,14 @@ int main(int argc, char** argv) {
             assert(ReadPollKey(&input,nullptr,1,1)==MOUSE_BUTTONRIGHT);
             InputHook(mapped); // The real poll's inline native callback dispatch.
         };
-        rightDown=true;
+        // Exclusive device can report held even when Win32 does not.
+        deviceRightDown=true;
         PollChoice();
         assert(nativeEsc==beforeEsc+3 && nativeRight==beforeRight);
         PollHook.ptr=[](){assert(ReadPollKey(&input,nullptr,1,1)==0);}; // Held button cannot replay.
         PollChoice();
         assert(nativeEsc==beforeEsc+3);
-        rightDown=false;
+        deviceRightDown=false;
         PollHook.ptr=[](){};
         PollChoice();
         PollGetKeyHook.ptr=[](zCInput_Win32*,void*,int,int) { return static_cast<unsigned short>(KEY_ESCAPE); };
