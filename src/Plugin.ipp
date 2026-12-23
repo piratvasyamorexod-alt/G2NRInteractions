@@ -585,6 +585,106 @@ bool MatchesArcholosRecipe(const RecipeStation& station, int production, int cat
     return result(RecipeReason::LiveCard, true);
 }
 
+
+struct PrayerScript {
+    Fingerprint original;
+    std::uint32_t alternate; // Same audited +15 relocation as the recipe alternate profile.
+};
+
+bool MatchesPrayerScript(const PrayerScript& expected, bool alternate) {
+    auto* symbol = parser->GetSymbol(zSTRING(expected.original.symbol));
+    if (!symbol || symbol->ele != 0 || symbol->HasFlag(zPAR_FLAG_CLASSVAR)) return false;
+    auto function = expected.original;
+    if (alternate) {
+        function.offset += 15;
+        if (expected.alternate) function.hash = expected.alternate;
+    }
+    return MatchesScript(function);
+}
+
+struct PrayerEntry {
+    const char* instance;
+    int order;
+    PrayerScript action;
+    bool choices = false;
+};
+
+constexpr PrayerEntry prayerVision{"PC_PRAY_SUMMONSTATS_CHECK", 900,
+    {{"PC_PRAY_SUMMONSTATS_CHECK_INFO", 2802851, 912, 0x06ca85a5u}, 0x2e66a5efu}, true};
+
+constexpr PrayerEntry innosPrayers[]{
+    {"PC_PRAYSHRINE_PRAY", 2, {{"PC_PRAYSHRINE_PRAY_INFO", 2817654, 811, 0x7d1e6b56u}, 0x8c989697u}, true},
+    {"PC_PRAYSHRINE_SPELLSCOSTHEALTH_LEARN", 300,
+        {{"PC_PRAYSHRINE_SPELLSCOSTHEALTH_LEARN_INFO", 2820954, 818, 0x48040e10u}, 0xb3764814u}},
+    {"PC_PRAYSHRINE_SPELLSCOSTHEALTH_LEARN_HARDCORE", 300,
+        {{"PC_PRAYSHRINE_SPELLSCOSTHEALTH_LEARN_INFO", 2820954, 818, 0x48040e10u}, 0xb3764814u}},
+    {"PC_PRAYSHRINE_SPELLSCOSTHEALTH_ON", 301,
+        {{"PC_PRAYSHRINE_SPELLSCOSTHEALTH_ON_INFO", 2821894, 33, 0x1b0d3dbeu}, 0}},
+    {"PC_PRAYSHRINE_SPELLSCOSTHEALTH_OFF", 302,
+        {{"PC_PRAYSHRINE_SPELLSCOSTHEALTH_OFF_INFO", 2822049, 33, 0xebd7eca7u}, 0}},
+    prayerVision,
+    {"PC_PRAYSHRINE_END", 999, {{"PC_PRAYSHRINE_END_INFO", 2817511, 53, 0x7a7b1c8bu}, 0}}
+};
+constexpr PrayerEntry beliarPrayers[]{
+    {"PC_PRAYIDOL_PRAYIDOL", 2, {{"PC_PRAYIDOL_PRAYIDOL_INFO", 2813223, 206, 0x69ce1cb3u}, 0x3148ea3au}, true},
+    {"PC_PRAYIDOL_MINIMALDAMAGE", 300,
+        {{"PC_PRAYIDOL_MINIMALDAMAGE_INFO", 2815558, 634, 0x8c148d8fu}, 0xb362ee9cu}},
+    {"PC_PRAYIDOL_MINIMALDAMAGE_OFF", 301,
+        {{"PC_PRAYIDOL_MINIMALDAMAGE_INFO", 2815558, 634, 0x8c148d8fu}, 0xb362ee9cu}},
+    prayerVision,
+    {"PC_PRAYIDOL_END", 999, {{"PC_PRAYIDOL_END_INFO", 2813080, 53, 0x7bdefbf3u}, 0}}
+};
+constexpr PrayerEntry adanosPrayers[]{
+    {"PC_PRAY_ADANOS_PRAY", 2, {adanosPrayer, 0x7c893b87u}, true},
+    prayerVision,
+    {"PC_PRAY_ADANOS_END", 999, {{"PC_PRAY_ADANOS_END_INFO", 2823071, 68, 0x21888160u}, 0}}
+};
+struct PrayerStation {
+    const char* production;
+    PrayerScript start;
+    std::span<const PrayerEntry> entries;
+};
+constexpr PrayerStation prayerStations[]{
+    {"MOBSI_PRAYSHRINE", {{"PRAYSHRINE_S1", 2817162, 259, 0x38c780b0u}, 0xaf0e215au}, innosPrayers},
+    {"MOBSI_PRAYIDOL", {{"PRAYIDOL_S1", 2812691, 299, 0x2f9534c9u}, 0xb4b4d9ffu}, beliarPrayers},
+    {"MOBSI_PRAY_ADANOS", {{"PRAY_ADANOS_S1", 2822878, 103, 0xbfe1900cu}, 0x2cb0c565u}, adanosPrayers}
+};
+
+bool MatchesArcholosPrayer(int production) {
+    auto* view = manager->DlgChoice;
+    if (collector || !RecipeListShape(view) || ScriptInt("CRAFTINGVIEW_ISOPEN", true) != 0) return false;
+    for (const char* instance : {"POTIONALCHEMY_INSTANCE", "SCROLL_WRITING_INSTANCE",
+           "COOKINGMEALS_INSTANCE", "BOWMAKING_INSTANCE", "SMITHWEAPON_INSTANCE"}) {
+        if (ScriptInt(instance, true) != -1) return false;
+    }
+    for (const auto& station : prayerStations) {
+        if (ScriptInt(station.production, true) != production) continue;
+        const bool alternate = !MatchesPrayerScript(station.start, false);
+        if (alternate && !MatchesPrayerScript(station.start, true)) return false;
+        const auto find = [&](int instance, int action, int order, bool choicesOnly) {
+            return std::any_of(station.entries.begin(), station.entries.end(), [&](const PrayerEntry& entry) {
+                return order == entry.order && (!choicesOnly || entry.choices)
+                    && ScriptInstance(instance, entry.instance)
+                    && ScriptInstance(action, entry.action.original.symbol)
+                    && MatchesPrayerScript(entry.action, alternate);
+            });
+        };
+        if (manager->Mode == Manager::INFO_MGR_MODE_CHOICE) {
+            const auto* info = manager->Info;
+            return info && find(info->instance, info->pd.information, info->pd.nr, true);
+        }
+        // Mode 6 also handles real robe previews. Prove every row through the
+        // engine's current C_INFO capture, not through its translated label.
+        // Any armor, vow, quest or third-party row leaves the entire list native.
+        return manager->Mode == Manager::INFO_MGR_MODE_INFO && HasVerifiedInfoBindings(view)
+            && std::any_of(bindings.begin(), bindings.end(), [](const Binding& b) { return b.order == 999; })
+            && std::all_of(bindings.begin(), bindings.end(), [&](const Binding& b) {
+                return find(b.instance, b.action, b.order, false);
+            });
+    }
+    return false;
+}
+
 ArcholosList ArcholosListOverlay() {
     if (!ogame || !ActiveChoiceSession() || manager->Npc != player || !player->GetInteractMob()) {
         recipeProof.reset();
@@ -601,6 +701,10 @@ ArcholosList ArcholosListOverlay() {
         && ScriptInstance(manager->Info->instance, "PC_PRAY_ADANOS_PRAY")
         && ScriptInstance(manager->Info->pd.information, adanosPrayer.symbol)
         && ScriptInt("CRAFTINGVIEW_ISOPEN", true) == 0 && MatchesScript(adanosPrayer)) {
+        recipeProof.reset();
+        return ArcholosList::Prayer;
+    }
+    if (*mode == 6 && MatchesArcholosPrayer(*production)) {
         recipeProof.reset();
         return ArcholosList::Prayer;
     }

@@ -360,8 +360,9 @@ int nativeTextures=0, nativeTexts=0, nativeLeft=0, nativeEsc=0, nativeArrows=0, 
 bool drawNativeList=true;
 int digs=0, skill=0, exits=0;
 zCViewDialogChoice views[2];
-NativeLine lines[3];
-oCInfo options[3];
+NativeLine lines[4];
+oCInfo options[4];
+int optionCount=3;
 int simulatedReserve=3;
 std::string simulatedCounter="GOLDMOB_01_AMOUNT";
 oCInfoManager infoManager;
@@ -564,7 +565,7 @@ int main(int argc, char** argv) {
     CollectHook.ptr=[](Manager* m,void*){
         View().ListTextLines.clear();
         View().Choices=0;
-        for(int i=0;i<3;i++){
+        for(int i=0;i<optionCount;i++){
             auto* info=ReadOption(&infoManager,nullptr,m->Npc,m->Player,i);
             AddOption(&View(),info->pd.description,i);
         }
@@ -1976,6 +1977,107 @@ int main(int argc, char** argv) {
         ResetHandoff();
         preview.instance=705;
         checkNative(); // Vow/armour/mage quest: not the plain prayer menu.
+
+        // Actual Archolos 2.0.1 altar routes: all four ordinary Innos
+        // rows in the reported screenshot, its hardcore variant, and the
+        // verified ordinary Beliar/Adanos root, prayer and Vision routes.
+        struct PrayerFixture { const char* symbol; std::array<unsigned char,5> stock, alternate; };
+        constexpr PrayerFixture prayerFixtures[]{
+            {"PC_PRAY_SUMMONSTATS_CHECK_INFO", {1,253,168,247,191}, {1,108,39,4,92}},
+            {"PC_PRAYSHRINE_PRAY_INFO", {3,76,215,247,122}, {0,182,138,37,39}},
+            {"PC_PRAYSHRINE_SPELLSCOSTHEALTH_LEARN_INFO", {0,72,225,242,152}, {2,68,205,132,164}},
+            {"PC_PRAYSHRINE_SPELLSCOSTHEALTH_ON_INFO", {3,80,159,200,147}, {3,80,159,200,147}},
+            {"PC_PRAYSHRINE_SPELLSCOSTHEALTH_OFF_INFO", {2,75,172,97,228}, {2,75,172,97,228}},
+            {"PC_PRAYSHRINE_END_INFO", {3,90,172,149,162}, {3,90,172,149,162}},
+            {"PC_PRAYIDOL_PRAYIDOL_INFO", {1,105,93,104,157}, {2,140,232,211,102}},
+            {"PC_PRAYIDOL_MINIMALDAMAGE_INFO", {0,163,112,159,6}, {0,6,60,102,7}},
+            {"PC_PRAYIDOL_END_INFO", {2,156,200,42,88}, {2,156,200,42,88}},
+            {"PC_PRAY_ADANOS_END_INFO", {3,7,148,129,154}, {3,7,148,129,154}},
+            {"PRAYSHRINE_S1", {2,13,35,130,113}, {2,239,236,7,5}},
+            {"PRAYIDOL_S1", {0,158,194,41,165}, {0,13,246,88,197}},
+            {"PRAY_ADANOS_S1", {0,208,83,118,152}, {2,16,247,9,204}},
+            {"PC_PRAY_ADANOS_PRAY_INFO", {0,103,88,179,76}, {2,1,182,65,144}},
+        };
+        const auto installPrayer = [&](const PrayerScript& script, bool alternate) {
+            const auto it=std::find_if(std::begin(prayerFixtures),std::end(prayerFixtures),[&](const PrayerFixture& f) {
+                return std::string_view(f.symbol)==script.original.symbol;
+            });
+            assert(it!=std::end(prayerFixtures));
+            auto original=script.original;
+            if (alternate) original.offset+=15;
+            std::fill_n(recipeCode.begin()+original.offset,original.length,0);
+            fingerprint(original,alternate ? it->alternate : it->stock);
+        };
+        const auto row = [&](int i, const PrayerEntry& entry, const char* label) {
+            auto& info=options[i];
+            info.instance=12000+i;
+            info.pd.information=13000+i;
+            info.pd.nr=entry.order;
+            info.pd.description=zSTRING(label);
+            parser->ids[entry.instance]=info.instance;
+            parser->ids[entry.action.original.symbol]=info.pd.information;
+        };
+        for (const bool alternate : {false,true}) for (int deity=0;deity<3;++deity) {
+            const auto& station=prayerStations[deity];
+            const int production=deity==0 ? 5 : deity==1 ? 7 : 43;
+            var(station.production,production,true);
+            var("PLAYER_MOBSI_PRODUCTION",production);
+            var("CRAFTINGVIEW_ISOPEN",0,true);
+            installPrayer(station.start,alternate);
+            for (const auto& entry : station.entries) installPrayer(entry.action,alternate);
+            optionCount=deity==2 ? 3 : 4;
+            nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
+            nativeManager.Info=nullptr;
+            row(0,station.entries.front(),"Pray.");
+            if (optionCount==4) row(1,station.entries[alternate && deity==0 ? 2 : 1],
+                                   alternate ? "Gift: hardcore" : "Gift");
+            row(optionCount-2,prayerVision,"Pray for a vision to be sent down.");
+            row(optionCount-1,station.entries.back(),"END");
+            const auto oldBye=nativeManager.IndexBye;
+            nativeManager.IndexBye=optionCount-1;
+            CollectOptions(&nativeManager,nullptr);
+            View().Select(0);
+            Render();
+            assert(frame && frame->interactive && frame->archolosList==ArcholosList::Prayer);
+            if (deity==0 && !alternate) {
+                const int before=nativeHandlers;
+                ClickAt(frame->panel.Row(1));
+                assert(nativeHandlers==before+1 && View().confirmedKey==MOUSE_BUTTONLEFT);
+                View().IsDone=0;
+                ResetHandoff();
+            }
+
+            // Preview and contradictory identity must always be native, even
+            // if the row text has not yet changed and the card is closed.
+            var("CRAFTINGVIEW_ISOPEN",1,true);
+            checkNative();
+            var("CRAFTINGVIEW_ISOPEN",0,true);
+            ++options[0].pd.information;
+            CollectOptions(&nativeManager,nullptr);
+            checkNative();
+            --options[0].pd.information;
+            CollectOptions(&nativeManager,nullptr);
+            ++choiceGeneration;
+            checkNative();
+            CollectOptions(&nativeManager,nullptr);
+            ++options[0].instance; // Unknown/mage/armor entry.
+            CollectOptions(&nativeManager,nullptr);
+            checkNative();
+            --options[0].instance;
+
+            // Both ordinary branches are verified, without invoking scripts.
+            for (auto* sub : {&options[0],&options[optionCount-2]}) {
+                nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;
+                nativeManager.Info=sub;
+                Render();
+                assert(frame && frame->interactive && frame->archolosList==ArcholosList::Prayer);
+                var("POTIONALCHEMY_INSTANCE",1,true);
+                if (deity!=2 || alternate || sub!=&options[0]) checkNative(); // Preserved pre-existing Adanos path.
+                var("POTIONALCHEMY_INSTANCE",-1,true);
+            }
+            nativeManager.IndexBye=oldBye;
+        }
+        optionCount=3;
         nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
         nativeManager.Info=nullptr;
         std::copy(savedOptions.begin(),savedOptions.end(),options);
