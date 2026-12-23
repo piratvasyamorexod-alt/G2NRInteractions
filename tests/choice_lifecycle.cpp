@@ -266,13 +266,20 @@ struct oCNpc{
     struct {bool open=false; bool IsOpen(){return open;}} inventory2;
 } hero,npc;
 oCNpc* player=&hero;
+struct oCInfoChoice {zSTRING Text; int Function=0;};
+struct NativeChoiceNode {
+    oCInfoChoice* data{};
+    NativeChoiceNode* next{};
+    auto* GetNextInList() const {return next;}
+    auto* GetData() const {return data;}
+};
 struct oCInfo {
     struct {zSTRING description; int information=0, nr=0;} pd;
     int instance=0;
+    NativeChoiceNode listChoices;
     zSTRING& GetText(){return pd.description;}
     void Info(){}
 };
-struct oCInfoChoice {};
 struct oCInfoManager{
     oCInfo* GetInfoUnimportant(oCNpc*,oCNpc*,int){return nullptr;}
 };
@@ -2078,6 +2085,159 @@ int main(int argc, char** argv) {
             nativeManager.IndexBye=oldBye;
         }
         optionCount=3;
+
+        // Markus's native five visible trophy choices and his separate
+        // quantity screen (the renderer must never execute a transaction).
+        struct TrophyFixture { const char* symbol; std::array<unsigned char,5> stock, alternate; };
+        constexpr TrophyFixture trophyFixtures[]{
+            {"DIA_MARKUS_SELLTROPHY_CHOICES", {0,133,61,105,211}, {0,31,132,98,225}},
+            {"DIA_MARKUS_SELLTROPHY_EVERYTHING", {3,181,3,140,109}, {3,12,48,117,69}},
+            {"DIA_MARKUS_SELLTROPHY_BACK", {0,53,53,116,81}, {0,53,235,136,220}},
+            {"DIA_MARKUS_SELLTROPHY_INFO", {0,100,128,23,191}, {0,206,136,242,187}},
+            {"DIA_MARKUS_SELLTROPHY_AMMOUNT", {0,46,55,244,109}, {0,46,55,244,109}},
+            {"DIA_MARKUS_SELLTROPHY_CLAWS", {1,40,224,111,5}, {2,194,83,149,244}},
+            {"DIA_MARKUS_SELLTROPHY_CLAWSLURKER", {1,5,241,229,5}, {1,123,61,228,65}},
+            {"DIA_MARKUS_SELLTROPHY_CLAWSSEALURKER", {3,20,1,5,101}, {3,2,197,16,253}},
+            {"DIA_MARKUS_SELLTROPHY_BOARTEETH", {0,130,1,233,126}, {0,161,141,249,194}},
+            {"DIA_MARKUS_SELLTROPHY_SWAMPSHARKTEETH", {0,80,124,47,109}, {0,94,128,242,169}},
+            {"DIA_MARKUS_SELLTROPHY_SEASHARKTEETH", {3,46,3,156,172}, {1,212,208,249,125}},
+            {"DIA_MARKUS_SELLTROPHY_TROLLTEETH", {1,129,71,54,167}, {0,23,2,239,39}},
+            {"DIA_MARKUS_SELLTROPHY_TEETH", {0,76,90,24,227}, {0,6,187,13,150}},
+            {"DIA_MARKUS_SELLTROPHY_ALL", {1,8,114,63,10}, {1,23,241,218,116}},
+            {"DIA_MARKUS_SELLTROPHY_25", {0,202,124,205,81}, {0,0,189,204,180}},
+            {"DIA_MARKUS_SELLTROPHY_10", {0,39,0,114,192}, {2,91,196,203,180}},
+            {"DIA_MARKUS_SELLTROPHY_5", {0,142,135,248,45}, {2,174,190,172,131}},
+            {"DIA_MARKUS_SELLTROPHY_1", {0,86,101,205,15}, {0,64,103,181,89}},
+            {"CRAFTINGVIEW_CHECKSELLTROPHY", {0,26,23,28,79}, {2,19,205,188,217}},
+        };
+        const auto installTrophy = [&](const RecipeFingerprint& f, bool alternate) {
+            const auto it=std::find_if(std::begin(trophyFixtures),std::end(trophyFixtures),[&](const TrophyFixture& s) {
+                return std::string_view(s.symbol)==f.symbol;
+            });
+            assert(it!=std::end(trophyFixtures));
+            const int offset=f.offset+(alternate ? 15 : 0);
+            placeRecipe(f,offset,alternate ? it->alternate : it->stock);
+        };
+        const auto oldNpc=nativeManager.Npc;
+        const int oldNpcInstance=npc.instance;
+        auto* const oldMob=hero.mob;
+        for (const bool alternate : {false,true}) {
+            installCore(alternate);
+            updateLoop(alternate ? 15 : 0,true);
+            installTrophy(markusOfferEntry,alternate);
+            installTrophy(trophyCardLookup,alternate);
+            installTrophy(markusTrophyAmount,alternate);
+            for (const auto& entry : markusTrophyChoices) installTrophy(entry.callback,alternate);
+            for (const auto& callback : markusTrophyAmounts) installTrophy(callback,alternate);
+            nativeManager.Npc=&npc;
+            npc.instance=95059;
+            parser->ids["NONE_11037_MARKUS"]=95059;
+            hero.mob=nullptr;
+            var("CRAFTINGVIEW_DIALOGMODE",4);
+            var("CRAFTINGVIEW_ISOPEN",0,true); // Back row initially hides the original card.
+            var("MARKUS_TROHPYINSTANCE",-1);
+            nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;
+            oCInfo sale;
+            sale.instance=139155;
+            sale.pd.information=139184;
+            sale.pd.nr=500;
+            nativeManager.Info=&sale;
+            parser->ids["DIA_MARKUS_SELLTROPHY"]=sale.instance;
+            parser->ids[markusOfferEntry.symbol]=sale.pd.information;
+            const int clawId=60153;
+            parser->ids[markusTrophyChoices[0].item]=clawId;
+            std::array<oCInfoChoice,6> choices{};
+            std::array<NativeChoiceNode,6> nodes{};
+            std::array<NativeLine,6> localRows{};
+            const auto fill = [&](const auto& callbacks, const auto& labels) {
+                const auto count=callbacks.size();
+                View().ListTextLines.clear();
+                View().Choices=static_cast<int>(count);
+                View().ChoiceSelected=0;
+                for (std::size_t i=0;i<count;++i) {
+                    const auto* cb=callbacks[i];
+                    const int callback=139250+static_cast<int>(i);
+                    parser->ids[cb->symbol]=callback;
+                    choices[i]={zSTRING(labels[i]),callback};
+                    nodes[i]={&choices[i],i+1<count ? &nodes[i+1] : nullptr};
+                    localRows[i].Text=zSTRING(labels[i]);
+                    View().ListTextLines.push_back(&localRows[i]);
+                }
+                sale.listChoices.next=&nodes[0];
+                ++choiceGeneration;
+            };
+            const std::array trophyCallbacks{&markusTrophyChoices[9].callback,&markusTrophyChoices[8].callback,
+                &markusTrophyChoices[7].callback,&markusTrophyChoices[1].callback,&markusTrophyChoices[0].callback};
+            fill(trophyCallbacks,std::array{"BACK","All. (20)","Fangs. (10)","Lurker claws. (5)","Claws. (5)"});
+            cursor={0,0};
+            Render();
+            assert(frame && frame->interactive && frame->archolosList==ArcholosList::TrophyOffer);
+            assert(frame->panel.frame.y>=*RecipePanelTop());
+            const auto hover=frame->panel.Row(1);
+            const int prior=nativeHandlers;
+            cursor={hover.x+3,hover.y+1};
+            PollChoice();
+            assert(View().ChoiceSelected==1 && nativeHandlers==prior);
+            var("CRAFTINGVIEW_ISOPEN",1,true); // Native card can show: keep it above the rows.
+            Render();
+            assert(frame && frame->archolosList==ArcholosList::TrophyOffer
+                && frame->panel.frame.y>=*RecipePanelTop());
+            // Wrong callback, row mismatch, foreign vendor and recipe amount
+            // state all hand control back to the native screen.
+            const int exact=choices[2].Function;
+            choices[2].Function=160000;
+            checkNative();
+            choices[2].Function=choices[1].Function;
+            checkNative(); // Duplicate 'Sell everything' callback.
+            choices[2].Function=exact;
+            localRows[2].Text=zSTRING("Stale visible row");
+            checkNative();
+            localRows[2].Text=choices[2].Text;
+            npc.instance=95060;
+            checkNative();
+            npc.instance=95059;
+            var("COOKINGMEALS_INSTANCE",67778,true);
+            checkNative();
+            var("COOKINGMEALS_INSTANCE",-1,true);
+            Render();
+            assert(frame && frame->archolosList==ArcholosList::TrophyOffer);
+            View().Select(4);
+            Render();
+            ClickAt(frame->panel.Row(4-frame->panel.offset));
+            assert(nativeHandlers==prior+1 && View().confirmedKey==MOUSE_BUTTONLEFT);
+            View().IsDone=0;
+            ResetHandoff();
+
+            // Native view replaces the rows after the physical trophy click.
+            var("MARKUS_TROHPYINSTANCE",clawId);
+            const std::array amountCallbacks{&markusTrophyAmounts[0],&markusTrophyAmounts[5],
+                &markusTrophyAmounts[4],&markusTrophyAmounts[3],&markusTrophyAmounts[2],&markusTrophyAmounts[1]};
+            fill(amountCallbacks,std::array{"BACK","1.","5.","10.","25.","All. (5)"});
+            Render();
+            assert(frame && frame->interactive && frame->archolosList==ArcholosList::TrophyOffer);
+            var("MARKUS_TROHPYINSTANCE",60154); // Anything except the actual eight selectable trophies.
+            checkNative();
+            var("MARKUS_TROHPYINSTANCE",clawId);
+            installTrophy(markusTrophyAmounts[1],!alternate);
+            checkNative(); // Mixed callback profile does not own the amount rows.
+            for (const auto& callback : markusTrophyAmounts) installTrophy(callback,alternate);
+            Render();
+            assert(frame && frame->archolosList==ArcholosList::TrophyOffer);
+            View().Select(5);
+            Render();
+            ClickAt(frame->panel.Row(5-frame->panel.offset));
+            assert(nativeHandlers==prior+2 && View().confirmedKey==MOUSE_BUTTONLEFT);
+            View().IsDone=0;
+            ResetHandoff();
+            nativeManager.Info=nullptr;
+            View().ListTextLines.clear();
+            View().Choices=0;
+            InvalidateChoice();
+        }
+        nativeManager.Npc=oldNpc;
+        npc.instance=oldNpcInstance;
+        hero.mob=oldMob;
+        var("CRAFTINGVIEW_ISOPEN",0,true);
         nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
         nativeManager.Info=nullptr;
         std::copy(savedOptions.begin(),savedOptions.end(),options);

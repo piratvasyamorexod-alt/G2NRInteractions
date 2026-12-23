@@ -81,3 +81,5 @@ Archolos 2.0.1: verify recipe scripts at their live parser symbol positions in e
 Archolos 2.0.1 scroll copying: read its live category using the exact const-flagged script symbol expected by the native station. Ordinary scroll recipe rows can use the custom list under the original card, without changing its selection, tabs, amount or writing callbacks. The opt-in trace reports `category-type` for unexpected category metadata.
 
 Archolos 2.0.1: ordinary Innos, Beliar and Adanos altar lists, including their stock prayer/vision choices, can use the custom rows. The game still owns confirmation, rewards and payments; a robe preview, scripted vow, unverified quest row or unknown script build keeps native presentation.
+
+Archolos 2.0.1: Markus's stock trophy selection and quantities can use the custom rows under the native preview. Visible rows must exactly match the game-owned choices and audited callbacks; no new sales, prices, quantities or rewards are implemented by the plugin. Other merchant menus keep their existing behavior.

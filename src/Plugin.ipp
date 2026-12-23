@@ -73,7 +73,11 @@ struct Visuals {
     }
 };
 
-enum class ArcholosList { None, Recipe, Prayer };
+enum class ArcholosList { None, Recipe, Prayer, TrophyOffer };
+
+bool HasPreviewPanel(ArcholosList list) {
+    return list == ArcholosList::Recipe || list == ArcholosList::TrophyOffer;
+}
 
 struct Frame {
     const zCViewDialogChoice* view{};
@@ -685,8 +689,105 @@ bool MatchesArcholosPrayer(int production) {
     return false;
 }
 
+
+struct TrophyChoice {
+    RecipeFingerprint callback;
+    const char* item = nullptr;
+};
+constexpr RecipeFingerprint markusOfferEntry{{"DIA_MARKUS_SELLTROPHY_INFO", 9531719, 148, 0x6349909fu}, 0x5d60aa10u, 0};
+constexpr RecipeFingerprint trophyCardLookup{{"CRAFTINGVIEW_CHECKSELLTROPHY", 11032093, 5707, 0x904a6451u}, 0xfbe31e16u, 1};
+constexpr TrophyChoice markusTrophyChoices[]{
+    {{{"DIA_MARKUS_SELLTROPHY_CLAWS", 9532060, 28, 0xc89775aeu}, 0xdf2c40edu, 0}, "ITAT_CLAW"},
+    {{{"DIA_MARKUS_SELLTROPHY_CLAWSLURKER", 9532088, 28, 0x33895ccau}, 0x166b4369u, 0}, "ITAT_LURKERCLAW"},
+    {{{"DIA_MARKUS_SELLTROPHY_CLAWSSEALURKER", 9532116, 28, 0x79d70f7du}, 0x35dc2a9eu, 0}, "ITAT_SEALURKERCLAW"},
+    {{{"DIA_MARKUS_SELLTROPHY_BOARTEETH", 9532144, 28, 0xb95bcef3u}, 0xefc69d54u, 0}, "ITAT_BOARTUSK"},
+    {{{"DIA_MARKUS_SELLTROPHY_SWAMPSHARKTEETH", 9532172, 28, 0x56b9a6cdu}, 0x132687ceu, 0}, "ITAT_SHARKTEETH"},
+    {{{"DIA_MARKUS_SELLTROPHY_SEASHARKTEETH", 9532200, 28, 0x2e29e12fu}, 0x80551570u, 0}, "ITAT_SEASHARKTEETH"},
+    {{{"DIA_MARKUS_SELLTROPHY_TROLLTEETH", 9532228, 28, 0x2121dd09u}, 0x979b322au, 0}, "ITAT_TROLLTOOTH"},
+    {{{"DIA_MARKUS_SELLTROPHY_TEETH", 9532256, 28, 0xf2842e06u}, 0x4c41aec5u, 0}, "ITAT_TEETH"},
+    {{{"DIA_MARKUS_SELLTROPHY_EVERYTHING", 9530646, 956, 0xcfba833u}, 0x915b552eu, 0}},
+    {{{"DIA_MARKUS_SELLTROPHY_BACK", 9531639, 80, 0x48287f0u}, 0x5cf21c65u, 0}}
+};
+constexpr RecipeFingerprint markusTrophyAmount{{"DIA_MARKUS_SELLTROPHY_AMMOUNT", 9531867, 193, 0x9d83e5ffu}, 0x9d83e5ffu, 0};
+constexpr RecipeFingerprint markusTrophyAmounts[]{
+    {{"DIA_MARKUS_SELLTROPHY_CHOICES", 9529573, 1032, 0x57afd4bu}, 0x15716fbfu, 0},
+    {{"DIA_MARKUS_SELLTROPHY_ALL", 9532284, 202, 0xb9766fc9u}, 0x6f10e054u, 0},
+    {{"DIA_MARKUS_SELLTROPHY_25", 9532486, 420, 0x2333d851u}, 0x1b6c0cfeu, 0},
+    {{"DIA_MARKUS_SELLTROPHY_10", 9532906, 420, 0xd7ca7a00u}, 0xdd3efb67u, 0},
+    {{"DIA_MARKUS_SELLTROPHY_5", 9533326, 420, 0x5143fe39u}, 0x54f9396u, 0},
+    {{"DIA_MARKUS_SELLTROPHY_1", 9533746, 189, 0x5a1f4a5eu}, 0x1cfedb18u, 0},
+};
+
+bool MatchesArcholosMarkusTrophies() {
+    const auto* info = manager->Info;
+    const auto* view = manager->DlgChoice;
+    if (collector || manager->Mode != Manager::INFO_MGR_MODE_CHOICE || !info || info->pd.nr != 500
+        || !ScriptInstance(manager->Npc->GetInstance(), "NONE_11037_MARKUS")
+        || !ScriptInstance(info->instance, "DIA_MARKUS_SELLTROPHY")
+        || !ScriptInstance(info->pd.information, markusOfferEntry.symbol)
+        || ScriptInt("CRAFTINGVIEW_DIALOGMODE", false) != 4
+        || player->GetInteractMob() || !RecipeListShape(view)) return false;
+    for (const char* instance : {"POTIONALCHEMY_INSTANCE", "SCROLL_WRITING_INSTANCE",
+           "COOKINGMEALS_INSTANCE", "BOWMAKING_INSTANCE", "SMITHWEAPON_INSTANCE"}) {
+        if (ScriptInt(instance, true) != -1) return false;
+    }
+    const auto item = ScriptInt("MARKUS_TROHPYINSTANCE", false); // Stock script spelling.
+    if (!item) return false;
+    const bool choosingTrophy = *item == -1;
+    if (choosingTrophy ? view->Choices > static_cast<int>(std::size(markusTrophyChoices))
+        : view->Choices != static_cast<int>(std::size(markusTrophyAmounts))) return false;
+    if (!choosingTrophy && !std::any_of(std::begin(markusTrophyChoices), std::end(markusTrophyChoices),
+        [&](const TrophyChoice& c) { return c.item && ScriptInstance(*item, c.item); })) return false;
+
+    // Mode 4 recomputes the original card from the native selected row. The
+    // same stock geometry as crafting is required; the script never runs here.
+    unsigned variants = recipeEither;
+    for (const auto& script : recipeScripts) {
+        variants = MatchRecipeScript(script, variants);
+        if (!variants) return false;
+    }
+    for (const auto* script : {&trophyCardLookup, &markusOfferEntry,
+        choosingTrophy ? &markusTrophyAmounts[0] : &markusTrophyAmount}) {
+        variants = MatchRecipeScript(*script, variants);
+        if (!variants) return false;
+    }
+
+    // Stock CollectChoices walks precisely this linked list (sentinel.next),
+    // painting one row per oCInfoChoice.Text. Prove the current row/callback
+    // pairs before hiding anything, even when the preview card is not open.
+    const auto* node = info->listChoices.GetNextInList();
+    unsigned seen = 0;
+    for (int i = 0; i < view->Choices; ++i) {
+        const auto* choice = node ? node->GetData() : nullptr;
+        if (!choice || std::string_view(choice->Text.ToChar()) != view->ListTextLines[i]->Text.ToChar()) return false;
+        const auto count = choosingTrophy ? std::size(markusTrophyChoices) : std::size(markusTrophyAmounts);
+        std::size_t index = 0;
+        for (; index < count; ++index) {
+            const auto& callback = choosingTrophy ? markusTrophyChoices[index].callback : markusTrophyAmounts[index];
+            if (!ScriptInstance(choice->Function, callback.symbol)) continue;
+            variants = MatchRecipeScript(callback, variants);
+            break;
+        }
+        if (!variants || index == count || (seen & (1u << index))) return false;
+        seen |= 1u << index;
+        node = node->GetNextInList();
+    }
+    // Both stock builders add Back. Amount rows are an exact six-item set.
+    const unsigned back = choosingTrophy
+        ? 1u << (std::size(markusTrophyChoices) - 1) : 1u;
+    return !node && (seen & back);
+}
+
 ArcholosList ArcholosListOverlay() {
-    if (!ogame || !ActiveChoiceSession() || manager->Npc != player || !player->GetInteractMob()) {
+    if (!ogame || !ActiveChoiceSession()) {
+        recipeProof.reset();
+        return ArcholosList::None;
+    }
+    if (manager->Npc != player) {
+        recipeProof.reset();
+        return MatchesArcholosMarkusTrophies() ? ArcholosList::TrophyOffer : ArcholosList::None;
+    }
+    if (!player->GetInteractMob()) {
         recipeProof.reset();
         return ArcholosList::None;
     }
@@ -1434,7 +1535,7 @@ bool PrepareChoice(zCViewDialogChoice& view) {
     auto* nativeFont = view.ViewFont.Font;
     const int ceiling = SubtitleCeiling();
     const auto mode = HasArcholosDialogueScripts() ? ArcholosListOverlay() : ArcholosList::None;
-    const auto recipeTop = mode == ArcholosList::Recipe ? RecipePanelTop() : std::optional<int>(0);
+    const auto recipeTop = HasPreviewPanel(mode) ? RecipePanelTop() : std::optional<int>(0);
     if (!recipeTop) { ReportRecipeLayout(); return false; }
     if (!frame || !SameSession(*frame, &view) || !SameChoices(*frame, view)
         || frame->generation != choiceGeneration || frame->subtitleCeiling != ceiling
@@ -1479,7 +1580,7 @@ bool PrepareChoice(zCViewDialogChoice& view) {
         frame.emplace(Frame{&view, manager->Npc, player, player->GetInteractMob(), manager->Info,
                             ogame->GetGameWorld(), nativeFont, font, manager->Mode, screen->psizex, screen->psizey,
                             view.ChoiceSelected, 0, ceiling, *recipeTop, mode,
-                            mode == ArcholosList::Recipe && ui ? ui->mouse.Position() : std::nullopt,
+                            HasPreviewPanel(mode) && ui ? ui->mouse.Position() : std::nullopt,
                             choiceGeneration, false, false,
                             std::move(choices), std::move(*panel)});
     }
@@ -1638,7 +1739,8 @@ bool CurrentFrame(zCViewDialogChoice* choice) {
     return frame && frame->interactive && handoff.OwnsUI() && ChoiceContext(choice)
         && ReadyToChoose(*choice) && HasRows(*choice)
         && SameSession(*frame, choice) && SameChoices(*frame, *choice) && frame->generation == choiceGeneration
-        && (frame->archolosList != ArcholosList::Recipe || RecipePanelTop() == frame->previewTop);
+        && (!HasPreviewPanel(frame->archolosList) || RecipePanelTop() == frame->previewTop)
+        && (frame->archolosList != ArcholosList::TrophyOffer || MatchesArcholosMarkusTrophies());
 }
 
 void SubmitChoice(zCViewDialogChoice& choice, int row, int confirm = KEY_RETURN);
@@ -2235,8 +2337,8 @@ void ClickChoice(zCViewDialogChoice& choice, Point point) {
     SubmitChoice(choice, *selected, confirm);
 }
 
-void SyncRecipeHover(zCViewDialogChoice& choice, std::optional<Point> point) {
-    if (frame->archolosList != ArcholosList::Recipe || !point || frame->previewPointer == point) return;
+void SyncPreviewHover(zCViewDialogChoice& choice, std::optional<Point> point) {
+    if (!HasPreviewPanel(frame->archolosList) || !point || frame->previewPointer == point) return;
     frame->previewPointer = point;
     const auto row = frame->panel.Hit(*point);
     // Select updates the native selected row (which CraftingView reads). It
@@ -2294,7 +2396,7 @@ void __cdecl PollChoice() {
         return;
     }
     if (!CurrentFrame(choice)) return;
-    if (!actions.click && !actions.wheelAt) SyncRecipeHover(*choice, ui->mouse.Position());
+    if (!actions.click && !actions.wheelAt) SyncPreviewHover(*choice, ui->mouse.Position());
     // Resolve the click against the last painted frame, before applying wheel movement.
     if (actions.click) {
         ClickChoice(*choice, *actions.click);
