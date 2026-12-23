@@ -651,6 +651,9 @@ bool MatchesArcholosRecipe(const RecipeStation& station, int production, int cat
     const auto captured = InspectRecipeBindings(station, *view, settings, variants);
     if (captured == RecipeCapture::Conflict) return result(RecipeReason::ConflictingRows);
     if (captured == RecipeCapture::Complete) return result(RecipeReason::Capture, true);
+    // Crafting runes spends materials immediately. Native card evidence alone
+    // cannot authenticate a missing direct callback; leave that list native.
+    if (station.directRune) return result(RecipeReason::ConflictingRows);
     const bool retained = recipeProof && SameRecipeProof(*recipeProof, *view, production, category, mode);
     if (!retained && !ReadyToChoose(*view)) return result(RecipeReason::NotReady);
 
@@ -842,7 +845,7 @@ bool MatchesArcholosPrayer(int production) {
         }
         // Mode 6 also handles real robe previews. Prove every row through the
         // engine's current C_INFO capture, not through its translated label.
-        // Any armor, vow, quest or third-party row leaves the entire list native.
+        // Unverified armor, quest or third-party rows leave the entire list native.
         const bool verified=manager->Mode == Manager::INFO_MGR_MODE_INFO && HasVerifiedInfoBindings(view)
             && std::any_of(bindings.begin(), bindings.end(), [](const Binding& b) { return b.order == 999; })
             && std::all_of(bindings.begin(), bindings.end(), [&](const Binding& b) {
@@ -2751,6 +2754,9 @@ unsigned short __fastcall ReadPollKey(zCInput_Win32* self, void* edx, int a, int
     const auto key = PollGetKeyHook(self, edx, a, b);
     if (!nativeRead) return key;
     const auto code = key & 0x7fff;
+    // The preview may yield after a confirmed click while that physical
+    // press is still held. Never let the same click hit a newly native list.
+    if (code==MOUSE_BUTTONLEFT && ui && ui->mouse.OwnsLeftPress()) return 0;
     // When the free pointer is owned by Win32, its native DirectInput device
     // is disabled. Feed the captured edge into the actual native key read,
     // not a separate choice cancellation route. Respect real keyboard keys.
@@ -2773,6 +2779,7 @@ int __cdecl DispatchInput(int key) {
             return InputHook(NativeDialogueEscape()); // Original native callback chain.
         }
     }
+    if (!finalShutdown && code==MOUSE_BUTTONLEFT && ui && ui->mouse.OwnsLeftPress()) return TRUE;
     if (finalShutdown || YieldScriptDialogue() || StatsMenuActive()) return InputHook(key);
     auto* choice = manager ? manager->DlgChoice : nullptr;
     // Stock ProcessEvents has an inline native callback loop. Escape there

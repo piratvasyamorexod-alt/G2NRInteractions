@@ -162,6 +162,7 @@ public:
 
     bool TakeFocusLoss() { return events.TakeFocusLoss(); }
 
+    bool OwnsLeftPress() const { return ownPress && InventoryMouse::HasFocus(window); }
     bool OwnsRightPress() const { return ownRightPress && InventoryMouse::HasFocus(window); }
 
     bool RightWasDeclined() const { return declinedRight || (rightHeld && !ownRightPress); }

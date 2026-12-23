@@ -2303,6 +2303,8 @@ int main(int argc, char** argv) {
             assert(frame && frame->interactive && frame->archolosList==ArcholosList::Recipe);
             p[1]^=1;checkNative();p[1]^=1;
             Render();assert(frame && frame->interactive);
+            ++choiceGeneration;checkNative(); // Missing capture must not inherit proof.
+            CollectOptions(&nativeManager,nullptr);Render();assert(frame && frame->interactive);
             nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;nativeManager.Info=&options[0];checkNative();
             nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;nativeManager.Info=nullptr;
             CollectOptions(&nativeManager,nullptr);Render();assert(frame && frame->interactive);
