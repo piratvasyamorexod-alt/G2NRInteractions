@@ -430,6 +430,7 @@ struct RecipeBack {
     const char* instance;
     int order;
     RecipeFingerprint action;
+    int category=0; // 0 is common; alchemy submenus have distinct native navigation.
 };
 constexpr RecipeBack cookingBack[]{
     {"PC_COOKINGMEAL_BACK", 1, {{"PC_COOKINGMEAL_BACK_INFO", 2900888, 194, 0xf3057a0bu}, 0, 0}}
@@ -442,11 +443,41 @@ constexpr RecipeBack scrollBack[]{
     {"PC_SCROLL_WRITING_SCROLL_BACK", 1, {{"PC_SCROLL_WRITING_SCROLL_BACK_INFO", 2781948, 12, 0x5c8af3cfu}, 0, 0}}
 };
 constexpr RecipeBack alchemyBack[]{
-    {"PC_POTIONALCHEMY_REGENERATE_STOP", 1, {{"PC_POTIONALCHEMY_REGENERATE_STOP_INFO", 2766500, 12, 0x56e40657u}, 0, 0}},
-    {"PC_POTIONALCHEMY_TIMED_STOP", 1, {{"PC_POTIONALCHEMY_TIMED_STOP_INFO", 2770915, 12, 0x56e40657u}, 0, 0}},
-    {"PC_POTIONALCHEMY_SEED_STOP", 1, {{"PC_POTIONALCHEMY_SEED_STOP_INFO", 2774272, 12, 0x56e40657u}, 0, 0}},
-    {"PC_POTIONALCHEMY_OTHER_STOP", 1, {{"PC_POTIONALCHEMY_OTHER_STOP_INFO", 2777744, 12, 0x56e40657u}, 0, 0}}
+    {"PC_POTIONALCHEMY_REGENERATE_STOP",1,{{"PC_POTIONALCHEMY_REGENERATE_STOP_INFO",2766500,12,0x56e40657u},0,0},1},
+    {"PC_HEALTH_STOP",1,{{"PC_HEALTH_STOP_INFO",2768506,12,0x1129d895u},0,0},2},
+    {"PC_MANA_STOP",1,{{"PC_MANA_STOP_INFO",2766728,12,0x1129d895u},0,0},3},
+    {"PC_SPECIAL_STOP",1,{{"PC_SPECIAL_STOP_INFO",2769972,12,0x56e40657u},0,0},4},
+    {"PC_POTIONALCHEMY_TIMED_STOP",1,{{"PC_POTIONALCHEMY_TIMED_STOP_INFO",2770915,12,0x56e40657u},0,0},5},
+    {"PC_POTIONALCHEMY_SEED_STOP",1,{{"PC_POTIONALCHEMY_SEED_STOP_INFO",2774272,12,0x56e40657u},0,0},6},
+    {"PC_HEALTH_SEED_STOP",1,{{"PC_HEALTH_SEED_STOP_INFO",2776278,12,0x10676dd8u},0,0},7},
+    {"PC_MANA_SEED_STOP",1,{{"PC_MANA_SEED_STOP_INFO",2774500,12,0x10676dd8u},0,0},8},
+    {"PC_POTIONALCHEMY_OTHER_STOP",1,{{"PC_POTIONALCHEMY_OTHER_STOP_INFO",2777744,12,0x56e40657u},0,0},9},
+    {"PC_POISON_START",2,{{"PC_POISON_START_INFO",2777988,12,0x1f895f5cu},0,0},9},
+    {"PC_POISON_STOP",1,{{"PC_POISON_STOP_INFO",2778102,12,0xffa8121du},0,0},10}
 };
+constexpr RecipeFingerprint alchemyStart{{"POTIONALCHEMY_S1",2780818,117,0x0bde534eu},0xad9c96d2u,0};
+constexpr RecipeFingerprint alchemyCheckAmount{{"PC_POTIONALCHEMY_CHECKAMOUNTCHOICES",2765674,90,0x6722c1d4u},0x2f204a48u,0};
+constexpr RecipeFingerprint alchemyAmounts[]{
+    {{"PC_POTIONALCHEMY_AMOUNTBACK",2765764,23,0x561a954au},0,0},
+    {{"PC_POTIONALCHEMY_AMOUNTALL",2765951,58,0xff007358u},0xe5bf5c41u,0},
+    {{"PC_POTIONALCHEMY_AMOUNT1",2766093,42,0x6afd4b03u},0xc03e7235u,0},
+    {{"PC_POTIONALCHEMY_AMOUNT5",2766051,42,0xd0ba35e2u},0x2f98fd57u,0},
+    {{"PC_POTIONALCHEMY_AMOUNT10",2766009,42,0xb2c8376du},0x285e2cafu,0}
+};
+constexpr RecipeBack alchemyDirectRecipes[]{
+    {"PC_Q307POTION_START",10136,{{"PC_Q307POTION_START_INFO",2778416,11,0x8cc5c98cu},0xb76deeaeu,0},10},
+    {"PC_TABAKVERYSTRONG_START",10166,{{"PC_TABAKVERYSTRONG_START_INFO",2778835,49,0x46ee3e9au},0x9cd87177u,0},9},
+    {"PC_SQ423_POTION_STR_START",10168,{{"PC_SQ423_POTION_STR_START_INFO",2779019,63,0xa1dd6f41u},0x1e6caed8u,0},9},
+    {"PC_SQ423_POTION_DEX_START",10169,{{"PC_SQ423_POTION_DEX_START_INFO",2779217,63,0xb4c33895u},0xcfe4f4c0u,0},9},
+    {"PC_SQ423_POTION_DEF_START",10170,{{"PC_SQ423_POTION_DEF_START_INFO",2779431,63,0x65595aaau},0x206975bbu,0},9}
+};
+// C_INFO.NR 10100..10170 and exact POTIONALCHEMYMODE condition.
+// Modes 1 and 6 are category-only; stock never enters 11..13.
+constexpr int alchemyCategories[]{
+    3,3,8,8,2,7,2,7,2,7,5,2,7,5,3,8,3,8,3,8,3,8,4,4,4,4,5,5,5,5,5,4,5,5,5,5,
+    10,2,2,2,2,3,3,3,3,10,7,7,7,7,8,8,8,8,9,5,5,5,5,5,5,5,5,5,5,5,9,9,9,9,9
+};
+static_assert(std::size(alchemyCategories)==71);
 constexpr RecipeBack smithBack[]{
     {"PC_SMITHWEAPON_BASICBACK", 99, {{"PC_SMITHWEAPON_BASICBACK_INFO", 2848050, 17, 0x149b35b6u}, 0x9cc1b669u, 0}},
     {"PC_SMITHWEAPON_SOLIDBACK", 99, {{"PC_SMITHWEAPON_SOLIDBACK_INFO", 2848181, 17, 0x149b35b6u}, 0x9cc1b669u, 0}},
@@ -474,6 +505,7 @@ struct RecipeStation {
     RecipeFingerprint amount;
     std::span<const RecipeBack> back;
     bool directRune = false;
+    bool alchemy = false;
 };
 constexpr RecipeStation recipeStations[]{
     {"MOBSI_COOKING", "COOKINGMEALS_MODE", "COOKINGMEALS_INFO", "COOKINGMEALS_INSTANCE", "MEALRECIPEINSTANCE",
@@ -481,7 +513,7 @@ constexpr RecipeStation recipeStations[]{
     {"MOBSI_SCROLL_WRITING", "SCROLLWRITING_MODE", "SCROLL_WRITING_INFO", "SCROLL_WRITING_INSTANCE", "SCROLLRECIPEINSTANCE",
         true, 48, 10300, 10400, 1, 1, 1, {{"PC_SCROLL_WRITING_AMOUNTCHOICES", 2780935, 233, 0x848cf29cu}, 0x27a72001u, 0}, scrollBack},
     {"MOBSI_POTIONALCHEMY", "POTIONALCHEMYMODE", "POTIONALCHEMY_INFO", "POTIONALCHEMY_INSTANCE", "POTIONRECIPEINSTANCE",
-        false, 71, 10100, 10200, 1, 9, 1, {{"PC_POTIONALCHEMY_AMOUNTCHOICES", 2765384, 290, 0x9c4b03c3u}, 0x1124e92au, 0}, alchemyBack},
+        false, 71, 10100, 10171, 2, 10, 1, {{"PC_POTIONALCHEMY_AMOUNTCHOICES", 2765384, 290, 0x9c4b03c3u}, 0x1124e92au, 0}, alchemyBack,false,true},
     {"MOBSI_SMITHWEAPON", "SMITHWEAPON_MODE", "SMITHWEAPON_INFO", "SMITHWEAPON_INSTANCE", "WEAPONRECIPEINSTANCE",
         false, 106, 10000, 10100, 1, 3, 0, {{"PC_SMITHWEAPON_AMOUNTCHOICES", 2844965, 228, 0x81a33ec5u}, 0x85998719u, 0}, smithBack},
     {"MOBSI_BOWMAKING", "BOWMAKING_MODE", "BOWMAKING_INFO", "BOWMAKING_INSTANCE", "WEAPONRECIPEINSTANCE",
@@ -595,10 +627,73 @@ bool VerifiedRuneBinding(const RecipeStation& station, const Binding& binding, u
         && b[10]==9 && b[11]==61 && word(12)==static_cast<std::uint32_t>(amountStart) && b[16]==60;
 }
 
+int AlchemyRecipeAt(const RecipeStation& station,int order,int category) {
+    if (!station.alchemy || order<10100 || order>=10171 || alchemyCategories[order-10100]!=category) return -1;
+    auto* table=parser->GetSymbol(zSTRING(station.table));
+    if (!table || table->type!=zPAR_TYPE_INT || table->ele!=station.tableSize
+        || table->HasFlag(zPAR_FLAG_CONST) || table->HasFlag(zPAR_FLAG_CLASSVAR)) return -1;
+    int recipe=-1;
+    table->GetValue(recipe,order-station.first);
+    return StockRecipeInstance(station,recipe)?recipe:-1;
+}
+
+bool VerifiedAlchemyBinding(const RecipeStation& station,const Binding& binding,int category,
+                             unsigned variants,bool quantity=false) {
+    const int recipe=AlchemyRecipeAt(station,binding.order,category);
+    if (recipe<=0) return false;
+    for (const auto& direct:alchemyDirectRecipes) if (binding.order==direct.order)
+        return !quantity && category==direct.category && ScriptInstance(binding.instance,direct.instance)
+            && ScriptInstance(binding.action,direct.action.symbol) && MatchRecipeScript(direct.action,variants);
+    auto* action=parser->GetSymbol(binding.action);
+    auto* info=parser->GetSymbol(binding.instance);
+    auto* amount=parser->GetSymbol(zSTRING(alchemyCheckAmount.symbol));
+    const int infoClass=parser->GetIndex(zSTRING("C_INFO"));
+    const int recipeVar=parser->GetIndex(zSTRING("POTIONALCHEMY_INSTANCE"));
+    const int infoVar=parser->GetIndex(zSTRING("POTIONALCHEMY_INFO"));
+    if (!action || action->type!=zPAR_TYPE_FUNC || !action->HasFlag(zPAR_FLAG_CONST)
+        || action->HasFlag(zPAR_FLAG_CLASSVAR) || action->ele!=0 || !info || info->type!=zPAR_TYPE_INSTANCE
+        || infoClass<0 || parser->GetBaseClass(info)!=infoClass || !amount || recipeVar<0 || infoVar<0
+        || !MatchRecipeScript(alchemyCheckAmount,variants)) return false;
+    int start=-1,amountStart=-1;
+    action->GetStackPos(start,0);amount->GetStackPos(amountStart,0);
+    if (start<0 || amountStart<0 || !parser->stack.stack || parser->stack.stacksize<28 || start>parser->stack.stacksize-28) return false;
+    const auto* b=reinterpret_cast<const unsigned char*>(parser->stack.stack+start);
+    const auto word=[b](int at) {
+        return std::uint32_t(b[at])|(std::uint32_t(b[at+1])<<8)|(std::uint32_t(b[at+2])<<16)|(std::uint32_t(b[at+3])<<24);
+    };
+    return b[0]==64 && word(1)==static_cast<std::uint32_t>(recipe)
+        && b[5]==65 && word(6)==static_cast<std::uint32_t>(recipeVar) && b[10]==9
+        && b[11]==64 && word(12)==static_cast<std::uint32_t>(binding.instance)
+        && b[16]==65 && word(17)==static_cast<std::uint32_t>(infoVar) && b[21]==9
+        && b[22]==61 && word(23)==static_cast<std::uint32_t>(amountStart) && b[27]==60;
+}
+
+bool VerifiedAlchemyAmount(const RecipeStation& station,const oCInfo& info,const zCViewDialogChoice& view,
+                           int category,int recipe,unsigned variants) {
+    if (recipe!=AlchemyRecipeAt(station,info.pd.nr,category) || !VerifiedAlchemyBinding(station,
+        Binding{0,info.instance,info.pd.information,info.pd.nr,{}},category,variants,true)
+        || view.Choices<3 || view.Choices>static_cast<int>(std::size(alchemyAmounts))) return false;
+    const auto* node=info.listChoices.GetNextInList();
+    unsigned seen=0;
+    for (int i=0;i<view.Choices;++i) {
+        const auto* choice=node?node->GetData():nullptr;
+        if (!choice || std::string_view(choice->Text.ToChar())!=view.ListTextLines[i]->Text.ToChar()) return false;
+        std::size_t k=0;
+        for (;k<std::size(alchemyAmounts);++k) if (ScriptInstance(choice->Function,alchemyAmounts[k].symbol)) break;
+        if (k==std::size(alchemyAmounts) || (seen&(1u<<k))) return false;
+        variants=MatchRecipeScript(alchemyAmounts[k],variants);
+        if (!variants) return false;
+        seen|=1u<<k;node=node->GetNextInList();
+    }
+    // Back, all, one always exist; ten implies five. The native script
+    // determines counts and ore-specific text and performs the transaction.
+    return !node && (seen&7u)==7u && (!(seen&16u) || (seen&8u));
+}
+
 enum class RecipeCapture { Missing, Complete, Conflict };
 
 RecipeCapture InspectRecipeBindings(const RecipeStation& station, const zCViewDialogChoice& view, bool settings,
-                                    unsigned variants) {
+                                    unsigned variants,int category) {
     if (boundView != &view || boundInfoGeneration != choiceGeneration) return RecipeCapture::Missing;
     const auto exits = settings ? std::span<const RecipeBack>(cookingPrefsBack) : station.back;
     int rows = 0, recipes = 0;
@@ -608,11 +703,12 @@ RecipeCapture InspectRecipeBindings(const RecipeStation& station, const zCViewDi
         ++rows;
         if (binding.order >= station.first && binding.order < station.end) {
             if (station.directRune && !VerifiedRuneBinding(station,binding,variants)) return RecipeCapture::Conflict;
+            if (station.alchemy && !VerifiedAlchemyBinding(station,binding,category,variants)) return RecipeCapture::Conflict;
             ++recipes;
             continue;
         }
         if (std::none_of(exits.begin(), exits.end(), [&](const RecipeBack& back) {
-            return binding.order == back.order && ScriptInstance(binding.instance, back.instance)
+            return binding.order == back.order && (!back.category || back.category==category) && ScriptInstance(binding.instance, back.instance)
                 && ScriptInstance(binding.action, back.action.symbol) && MatchRecipeScript(back.action, variants);
         })) return RecipeCapture::Conflict;
     }
@@ -634,6 +730,11 @@ bool MatchesArcholosRecipe(const RecipeStation& station, int production, int cat
         variants = MatchRecipeScript(script, variants);
         if (!variants) return result(RecipeReason::Fingerprint);
     }
+    if (station.alchemy) {
+        variants=MatchRecipeScript(alchemyStart,variants);
+        variants=MatchRecipeScript(alchemyCheckAmount,variants);
+        if (!variants) return result(RecipeReason::Fingerprint);
+    }
     if (station.directRune) {
         variants=MatchRecipeScript(runeMakerStart,variants);
         variants=MatchRecipeScript(runeMakerAmount,variants);
@@ -650,11 +751,15 @@ bool MatchesArcholosRecipe(const RecipeStation& station, int production, int cat
         const auto recipe = ScriptInt(station.activeRecipe, true);
         if (!settings && manager->Info && manager->Info->pd.nr >= station.first && manager->Info->pd.nr < station.end
             && ScriptInt(station.activeInfo, true) == manager->Info->instance
-            && recipe && *recipe >= 0 && MatchRecipeScript(station.amount, variants)) return result(RecipeReason::Capture, true);
+            && recipe && *recipe >= 0 && MatchRecipeScript(station.amount, variants)) {
+            if (station.alchemy && !VerifiedAlchemyAmount(station,*manager->Info,*view,category,*recipe,variants))
+                return result(RecipeReason::Amount);
+            return result(RecipeReason::Capture,true);
+        }
         return result(RecipeReason::Amount);
     }
 
-    const auto captured = InspectRecipeBindings(station, *view, settings, variants);
+    const auto captured = InspectRecipeBindings(station, *view, settings, variants,category);
     if (captured == RecipeCapture::Conflict) return result(RecipeReason::ConflictingRows);
     if (captured == RecipeCapture::Complete) return result(RecipeReason::Capture, true);
     // Crafting runes spends materials immediately. Native card evidence alone
@@ -673,7 +778,14 @@ bool MatchesArcholosRecipe(const RecipeStation& station, int production, int cat
     if (ScriptInt("CRAFTINGVIEWLASTCHOICE", true) != view->ChoiceSelected)
         return retained ? result(RecipeReason::Retained, true) : result(RecipeReason::CardStale);
     if (ScriptInt("CV_CURRENTMODE", true) != station.cardMode) return result(RecipeReason::CardMode);
-    if (!StockRecipeInstance(station, ScriptInt("CV_CURRENTITEM", true).value_or(-1))) return result(RecipeReason::CardType);
+    const int current=ScriptInt("CV_CURRENTITEM",true).value_or(-1);
+    if (!StockRecipeInstance(station,current)) return result(RecipeReason::CardType);
+    if (station.alchemy) {
+        bool known=false;
+        for (int order=station.first;order<station.end;++order)
+            if (AlchemyRecipeAt(station,order,category)==current) {known=true;break;}
+        if (!known) return result(RecipeReason::CardType);
+    }
     if (retained) return result(RecipeReason::Retained, true);
 
     RecipeProof proof{manager, view, ogame->GetGameWorld(), player, player->GetInteractMob(), production,
@@ -1025,7 +1137,8 @@ ArcholosList ArcholosListOverlay() {
         }
         const bool settings = &station == &recipeStations[0] && *mode == 3 && category == 8
             && manager->Mode == Manager::INFO_MGR_MODE_INFO;
-        if (settings || (*mode == 0 && *category >= station.firstCategory && *category <= station.lastCategory))
+        if (settings || (*mode == 0 && *category >= station.firstCategory && *category <= station.lastCategory
+            && (!station.alchemy || *category!=6)))
             return MatchesArcholosRecipe(station, *production, *category, *mode, settings)
                 ? ArcholosList::Recipe : ArcholosList::None;
         // Multiple categories of the same production can have distinct native tables.

@@ -2346,6 +2346,145 @@ int main(int argc, char** argv) {
             CollectOptions(&nativeManager,nullptr);Render();assert(frame && frame->interactive && frame->archolosList==ArcholosList::None);
         }
         var("MAKERUNE_INSTANCE",-1,true);
+
+        // Alchemy has eight actual recipe categories, distinct Back rows,
+        // two category-only levels, and a nested poison route under Other.
+        struct AlchemyFixture { const char* symbol; std::array<unsigned char,5> stock,alternate; };
+        constexpr AlchemyFixture alchemyFixtures[]{
+            {"PC_HEALTH_STOP_INFO", {0,123,230,62,233}, {0,123,230,62,233}},
+            {"PC_MANA_STOP_INFO", {0,123,230,62,233}, {0,123,230,62,233}},
+            {"PC_SPECIAL_STOP_INFO", {3,85,226,3,37}, {3,85,226,3,37}},
+            {"PC_POTIONALCHEMY_TIMED_STOP_INFO", {3,85,226,3,37}, {3,85,226,3,37}},
+            {"PC_HEALTH_SEED_STOP_INFO", {2,244,89,139,97}, {2,244,89,139,97}},
+            {"PC_MANA_SEED_STOP_INFO", {2,244,89,139,97}, {2,244,89,139,97}},
+            {"PC_POTIONALCHEMY_OTHER_STOP_INFO", {3,85,226,3,37}, {3,85,226,3,37}},
+            {"PC_POISON_START_INFO", {0,173,85,23,20}, {0,173,85,23,20}},
+            {"PC_POISON_STOP_INFO", {2,8,132,9,113}, {2,8,132,9,113}},
+            {"POTIONALCHEMY_S1", {0,181,127,22,69}, {0,179,171,15,208}},
+            {"PC_POTIONALCHEMY_CHECKAMOUNTCHOICES", {0,131,59,11,84}, {1,142,93,13,146}},
+            {"PC_POTIONALCHEMY_AMOUNTCHOICES", {0,162,114,45,81}, {0,206,235,38,142}},
+            {"PC_POTIONALCHEMY_AMOUNTBACK", {0,250,223,88,46}, {0,250,223,88,46}},
+            {"PC_POTIONALCHEMY_AMOUNTALL", {2,13,167,32,185}, {0,36,249,55,24}},
+            {"PC_POTIONALCHEMY_AMOUNT1", {3,83,123,83,42}, {0,0,235,115,98}},
+            {"PC_POTIONALCHEMY_AMOUNT5", {0,117,18,64,172}, {3,135,96,136,228}},
+            {"PC_POTIONALCHEMY_AMOUNT10", {0,204,194,152,238}, {0,14,113,153,246}},
+            {"PC_Q307POTION_START_INFO", {3,102,211,31,170}, {3,169,2,41,82}},
+            {"PC_TABAKVERYSTRONG_START_INFO", {2,154,114,228,165}, {2,135,8,42,125}},
+            {"PC_SQ423_POTION_STR_START_INFO", {0,185,52,213,102}, {1,187,202,164,155}},
+            {"PC_SQ423_POTION_DEX_START_INFO", {0,138,168,201,75}, {2,76,51,129,99}},
+            {"PC_SQ423_POTION_DEF_START_INFO", {1,253,224,233,22}, {1,138,8,69,160}},
+        };
+        const auto installAlchemy=[&](const RecipeFingerprint& fp,bool alt) {
+            const auto it=std::find_if(std::begin(alchemyFixtures),std::end(alchemyFixtures),[&](const auto& fixture){
+                return std::string_view(fixture.symbol)==fp.symbol;
+            });
+            assert(it!=std::end(alchemyFixtures));
+            placeRecipe(fp,fp.offset+(alt?15:0),alt?it->alternate:it->stock);
+        };
+        var("PLAYER_MOBSI_PRODUCTION",4);var("CRAFTINGVIEW_DIALOGMODE",0);
+        var("POTIONALCHEMY_INSTANCE",-1,true);var("POTIONALCHEMY_INFO",-1,true);
+        parser->ids["POTIONALCHEMY_INSTANCE"]=79270;parser->ids["POTIONALCHEMY_INFO"]=79269;
+        const auto& alchemy=recipeStations[2];
+        for (const bool alt:{false,true}) for (const int category:{2,3,4,5,7,8,9,10}) {
+            installCore(alt); installAlchemy(alchemyStart,alt);installAlchemy(alchemyCheckAmount,alt);
+            installAlchemy(alchemy.amount,alt);
+            for (const auto& qty:alchemyAmounts) installAlchemy(qty,alt);
+            const auto back=std::find_if(alchemy.back.begin(),alchemy.back.end(),[&](const RecipeBack& b){return b.category==category && b.order==1;});
+            assert(back!=alchemy.back.end());installAlchemy(back->action,alt);
+            const int order=category==10?10145:10100+static_cast<int>(std::find(std::begin(alchemyCategories),std::end(alchemyCategories),category)-std::begin(alchemyCategories));
+            const int item=61800+order-10100,callback=151100,info=151101,addr=2766780+(alt?15:0);
+            parser->ids["TEST_POTION_RECIPE"]=item;parser->ids["TEST_POTION_CALLBACK"]=callback;
+            parser->ids["TEST_POTION_INFO"]=info;
+            auto& recipe=parser->symbols["TEST_POTION_RECIPE"];recipe.type=zPAR_TYPE_INSTANCE;recipe.base=151000;
+            auto& table=parser->symbols[alchemy.table];table={zPAR_TYPE_INT,alchemy.tableSize,0,0,{}};
+            table.ints.assign(alchemy.tableSize,0);table.ints[order-alchemy.first]=item;
+            parser->symbols["TEST_POTION_CALLBACK"]={zPAR_TYPE_FUNC,0,addr,zPAR_FLAG_CONST,{}};
+            auto& infoSymbol=parser->symbols["TEST_POTION_INFO"];infoSymbol.type=zPAR_TYPE_INSTANCE;infoSymbol.base=151001;
+            auto* p=recipeCode.data()+addr;
+            const auto word=[p](int at,std::uint32_t x){for (int i=0;i<4;++i)p[at+i]=static_cast<unsigned char>(x>>(8*i));};
+            p[0]=64;word(1,item);p[5]=65;word(6,79270);p[10]=9;
+            p[11]=64;word(12,info);p[16]=65;word(17,79269);p[21]=9;
+            p[22]=61;word(23,alchemyCheckAmount.offset+(alt?15:0));p[27]=60;
+            options[0].instance=info;options[0].pd.information=callback;options[0].pd.nr=order;options[0].pd.description=zSTRING("Brew potion");
+            options[1].instance=151102;options[1].pd.information=151103;options[1].pd.nr=1;options[1].pd.description=zSTRING("Back");
+            parser->ids[back->instance]=151102;parser->ids[back->action.symbol]=151103;
+            optionCount=2;
+            if (category==9) {
+                const auto nav=std::find_if(alchemy.back.begin(),alchemy.back.end(),[](const RecipeBack& b){return b.category==9 && b.order==2;});
+                assert(nav!=alchemy.back.end()); installAlchemy(nav->action,alt);
+                options[2].instance=151104;options[2].pd.information=151105;options[2].pd.nr=2;options[2].pd.description=zSTRING("Poison");
+                parser->ids[nav->instance]=151104;parser->ids[nav->action.symbol]=151105;optionCount=3;
+            }
+            var("POTIONALCHEMYMODE",category);nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;nativeManager.Info=nullptr;
+            CollectOptions(&nativeManager,nullptr);View().Select(0);Render();
+            assert(frame && frame->interactive && frame->archolosList==ArcholosList::Recipe);
+            p[1]^=1;checkNative();p[1]^=1;Render();assert(frame && frame->interactive);
+            var("POTIONALCHEMYMODE",11);checkNative();var("POTIONALCHEMYMODE",category);
+            Render();assert(frame && frame->interactive);
+            if (category==9) {
+                ++options[2].instance;CollectOptions(&nativeManager,nullptr);checkNative();
+                --options[2].instance;CollectOptions(&nativeManager,nullptr);Render();assert(frame && frame->interactive);
+            }
+            // Native quantity choices are dynamically rebuilt: match every
+            // callback and label, without evaluating recipes or changing max.
+            nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;nativeManager.Info=&options[0];
+            var("POTIONALCHEMY_INSTANCE",item,true);var("POTIONALCHEMY_INFO",info,true);
+            std::array<oCInfoChoice,5> pc{};std::array<NativeChoiceNode,5> pn{};std::array<NativeLine,5> pr{};
+            View().ListTextLines.clear();View().Choices=5;View().ChoiceSelected=0;
+            const std::array labels{"Back","All (12)","1","5","10"};
+            for (int i=0;i<5;++i) {
+                const int id=151110+i;
+                parser->ids[alchemyAmounts[i].symbol]=id;
+                pc[i]={zSTRING(labels[i]),id};pn[i]={&pc[i],i<4?&pn[i+1]:nullptr};
+                pr[i].Text=pc[i].Text;View().ListTextLines.push_back(&pr[i]);
+            }
+            options[0].listChoices.next=&pn[0];++choiceGeneration;
+            Render();assert(frame && frame->interactive && frame->archolosList==ArcholosList::Recipe);
+            ++pc[1].Function;checkNative();--pc[1].Function;Render();assert(frame && frame->interactive);
+            const int before=nativeHandlers;ClickAt(frame->panel.Row(2));
+            assert(nativeHandlers==before+1 && View().confirmedKey==MOUSE_BUTTONLEFT);
+            View().IsDone=0;ResetHandoff();
+            var("POTIONALCHEMY_INFO",info+1,true);checkNative();var("POTIONALCHEMY_INFO",info,true);
+            options[0].listChoices.next=nullptr;
+            nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;nativeManager.Info=nullptr;
+            var("POTIONALCHEMY_INSTANCE",-1,true);CollectOptions(&nativeManager,nullptr);Render();
+            assert(frame && frame->interactive);
+            // A capture lost in native enumeration may recover from a current
+            // stock recipe card, but not a foreign category's recipe.
+            if (category==2) {
+                bindings.clear();View().Select(0);
+                var("CRAFTINGVIEW_ISOPEN",1,true);var("CRAFTINGVIEW_DLG",1,true);
+                var("CRAFTINGVIEWLASTCHOICE",0,true);var("CV_CURRENTMODE",1,true);var("CV_CURRENTITEM",item,true);
+                Render();assert(frame && frame->interactive && recipeProof);
+                var("POTIONALCHEMYMODE",3);checkNative();
+                var("POTIONALCHEMYMODE",2);var("CRAFTINGVIEW_ISOPEN",0,true);var("CRAFTINGVIEW_DLG",0,true);
+            }
+        }
+        // Five direct quest recipe wrappers may be shown, but never passed
+        // through a made-up batch quantity interface.
+        installCore(false);installAlchemy(alchemyStart,false);installAlchemy(alchemyCheckAmount,false);
+        for (const auto& direct:alchemyDirectRecipes) {
+            installAlchemy(direct.action,false);
+            var("POTIONALCHEMYMODE",direct.category);
+            const int item=61950+direct.order-10100;
+            parser->ids["TEST_POTION_RECIPE"]=item;
+            parser->symbols["TEST_POTION_RECIPE"].type=zPAR_TYPE_INSTANCE;
+            parser->symbols["TEST_POTION_RECIPE"].base=151000;
+            parser->symbols[alchemy.table].ints.assign(alchemy.tableSize,0);
+            parser->symbols[alchemy.table].ints[direct.order-alchemy.first]=item;
+            options[0].instance=151101;options[0].pd.information=151100;options[0].pd.nr=direct.order;options[0].pd.description=zSTRING("Quest recipe");
+            parser->ids[direct.instance]=151101;parser->ids[direct.action.symbol]=151100;
+            const auto b=std::find_if(alchemy.back.begin(),alchemy.back.end(),[&](const RecipeBack& row){return row.category==direct.category&&row.order==1;});
+            installAlchemy(b->action,false);parser->ids[b->instance]=151102;parser->ids[b->action.symbol]=151103;
+            options[1].instance=151102;options[1].pd.information=151103;options[1].pd.nr=1;options[1].pd.description=zSTRING("Back");
+            optionCount=2;nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;nativeManager.Info=nullptr;
+            CollectOptions(&nativeManager,nullptr);Render();assert(frame && frame->interactive);
+            nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;nativeManager.Info=&options[0];
+            var("POTIONALCHEMY_INFO",151101,true);var("POTIONALCHEMY_INSTANCE",item,true);
+            checkNative();var("POTIONALCHEMY_INSTANCE",-1,true);
+        }
+        nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;nativeManager.Info=nullptr;
+        var("POTIONALCHEMYMODE",0);var("POTIONALCHEMY_INFO",-1,true);
         optionCount=3;
 
         // Markus's native five visible trophy choices and his separate

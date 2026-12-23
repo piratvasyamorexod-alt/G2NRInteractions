@@ -95,3 +95,5 @@ Verified Archolos recipe stations use their shared native preview coordinate for
 Rune making and upgrades now use the verified native recipe tables, preserving one-item transactions. The Adanos altar uses its verified visible root and linked native prayer/vision choices only when the game is ready for selection; executing actions and unknown/robe menus keep stock ownership.
 
 Verified Adanos robe blessings and the mana/health toggle use the native mode-2 card above our expanded list; the native item and transaction remain unchanged. Other/unknown card types stay native.
+
+Verified alchemy recipe categories now recognize all native Back routes and poison navigation. Both stock script profiles verify the potion table and direct/quantity callbacks; the engine retains recipes, ingredients, amount calculations and transactions. Unknown quest menus and unsupported categories stay native.
