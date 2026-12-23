@@ -12,8 +12,8 @@ class ChoiceMouse {
     static inline ChoiceMouse* current = nullptr;
     bool ownPress = false, releaseSeen = false, polledPress = false;
     bool rightHeld = false, ownRightPress = false;
-    bool rightPress = false, declinedRight = false;
-    bool (*captureRight)() = nullptr;
+    bool declinedRight = false;
+    bool (*captureRight)(bool) = nullptr;
 
     static void SetAcquireMouse() { reinterpret_cast<int(__cdecl*)()>(0x004D3D30)(); }
 
@@ -21,9 +21,6 @@ class ChoiceMouse {
         auto* self = current;
         if (!self) return false;
         switch (message) {
-        case WM_ACTIVATEAPP:
-            self->rightPress = false;
-            return false;
         case WM_LBUTTONDOWN:
         case WM_LBUTTONDBLCLK:
             if (!self->active && !self->ownPress) return false;
@@ -45,15 +42,15 @@ class ChoiceMouse {
             self->rightHeld = true;
             if (!self->captureRight || !InventoryMouse::HasFocus(self->window)
                 || !InventoryMouse::ClientBounds(self->window, self->client)
-                || !PtInRect(&self->client, at) || !self->captureRight()) {
+                || !PtInRect(&self->client, at) || !self->captureRight(true)) {
                 self->declinedRight = true;
                 return false;
             }
             self->declinedRight = false;
-            self->ownRightPress = self->rightPress = true;
+            self->ownRightPress = true;
             return true;
         case WM_RBUTTONUP:
-            self->rightHeld = false;
+            if (std::exchange(self->rightHeld, false) && self->captureRight) self->captureRight(false);
             return self->ownRightPress;
         case WM_MOUSEWHEEL:
             return self->active;
@@ -71,7 +68,6 @@ class ChoiceMouse {
         } else if (message == WM_ACTIVATEAPP) {
             if (!wp) {
                 self.events.Discard();
-                self.rightPress = false;
             }
         } else if (InventoryMouse::HasFocus(window)) {
             POINT at{};
@@ -90,7 +86,7 @@ class ChoiceMouse {
         if (current == this) current = nullptr;
         window = nullptr;
         ownRightPress = rightHeld = false;
-        rightPress = declinedRight = false;
+        declinedRight = false;
     }
 
     void RestoreDevice() {
@@ -110,7 +106,7 @@ class ChoiceMouse {
 public:
     ~ChoiceMouse() { StopWatching(); }
 
-    bool Prepare(bool (*canCaptureRight)() = nullptr) {
+    bool Prepare(bool (*canCaptureRight)(bool) = nullptr) {
         captureRight = canCaptureRight;
         const HWND root = InventoryMouse::WindowRoot(hWndApp);
         if (!zinput || !InventoryMouse::HasFocus(root)) return false;
@@ -158,27 +154,17 @@ public:
             RestoreDevice();
             owner = nullptr;
             events.Discard();
-            rightPress = false;
         }
         if (!ownPress && !ownRightPress) StopWatching();
     }
 
     bool IsActive() const { return active; }
 
-    bool TakeFocusLoss() {
-        const bool lost = events.TakeFocusLoss();
-        if (lost && !InventoryMouse::HasFocus(window)) rightPress = false;
-        return lost;
-    }
+    bool TakeFocusLoss() { return events.TakeFocusLoss(); }
 
     bool OwnsRightPress() const { return ownRightPress && InventoryMouse::HasFocus(window); }
 
     bool RightWasDeclined() const { return declinedRight || (rightHeld && !ownRightPress); }
-
-    bool TakeRightPress() {
-        const bool pressed = std::exchange(rightPress, false);
-        return active && pressed;
-    }
 
     bool BlocksNative() const {
         return InventoryMouse::HasFocus(window) && (active || ownPress);

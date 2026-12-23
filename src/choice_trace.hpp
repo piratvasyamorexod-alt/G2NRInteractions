@@ -34,7 +34,7 @@ void WriteChoiceTrace(const char* line, int size) {
 void TraceChoice(const char* event, const Manager* state, int detail = -1) {
     char line[256];
     const int size = std::snprintf(line, sizeof(line),
-        "0.1.29 %s detail=%d mode=%d selection=%d open=%d script=%d end=%d close=%d done=%d\r\n",
+        "0.1.30 %s detail=%d mode=%d selection=%d open=%d script=%d end=%d close=%d done=%d\r\n",
         event, detail, state ? static_cast<int>(state->Mode) : -1,
         state ? state->IsWaitingForSelection : 0, state ? state->IsWaitingForOpen : 0,
         state ? state->IsWaitingForScript : 0, state ? state->IsWaitingForEnd : 0,
@@ -47,7 +47,7 @@ void TraceRecipe(const char* reason, const Manager* state, int production, int c
                  unsigned long generation) {
     char line[320];
     const int size = std::snprintf(line, sizeof(line),
-        "0.1.29 recipe=%s generation=%lu production=%d category=%d script-mode=%d manager-mode=%d "
+        "0.1.30 recipe=%s generation=%lu production=%d category=%d script-mode=%d manager-mode=%d "
         "captures=%d rows=%d selected=%d last=%d card-open=%d card-mode=%d item-id=%d width=%d height=%d\r\n",
         reason, generation, production, category, dialogMode, state ? static_cast<int>(state->Mode) : -1,
         captures, rows, selected, last, open, cardMode, item, screen ? screen->psizex : 0, screen ? screen->psizey : 0);
@@ -59,7 +59,7 @@ void TraceRecipeFingerprint(const char* function, const char* reason, int offset
                             unsigned long generation) {
     char line[256];
     const int size = std::snprintf(line, sizeof(line),
-        "0.1.29 recipe-fingerprint=%s reason=%s generation=%lu offset=%d raw=%08lx canonical=%08lx candidates=%u\r\n",
+        "0.1.30 recipe-fingerprint=%s reason=%s generation=%lu offset=%d raw=%08lx canonical=%08lx candidates=%u\r\n",
         function, reason, generation, offset, static_cast<unsigned long>(raw),
         static_cast<unsigned long>(canonical), candidates);
     if (size > 0 && size < static_cast<int>(sizeof(line))) WriteChoiceTrace(line, size);

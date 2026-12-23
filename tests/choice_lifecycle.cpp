@@ -45,7 +45,7 @@ struct POINT{int x,y;};
 struct RECT{int left,top,right,bottom;};
 struct CURSORINFO{unsigned cbSize,flags;void* hCursor;};
 struct zCCSCamera { static inline int playing = 0; };
-bool focus=true, down=false;
+bool focus=true, down=false, rightDown=false;
 std::uint64_t now=0;
 std::uint64_t GetTickCount64(){return now;}
 int nativeHandlers=0;
@@ -57,7 +57,8 @@ struct zCInput {
     bool enabled=true;
     int GetDeviceEnabled(int device){assert(device==zINPUT_MOUSE);return enabled;}
     void SetDeviceEnabled(int device,int on){assert(device==zINPUT_MOUSE);enabled=on!=0;++deviceChanges;}
-} input;
+};
+struct zCInput_Win32 : zCInput { unsigned short GetKey(int,int){return 0;} } input;
 zCInput* zinput=&input;
 void ReleaseDirectInput(){assert(!input.enabled);++deviceReleases;}
 
@@ -85,7 +86,7 @@ bool ScreenToClient(HWND,POINT*){return true;}
 bool GetClientRect(HWND,RECT* p){*p={0,0,1920,1080};return true;}
 bool PtInRect(const RECT* r,POINT p){return p.x>=0&&p.x<r->right&&p.y>=0&&p.y<r->bottom;}
 int MulDiv(int a,int b,int c){return a*b/c;}
-int GetAsyncKeyState(int){return down?0x8000:0;}
+int GetAsyncKeyState(int key){return (key==VK_RBUTTON ? rightDown : down) ? 0x8000 : 0;}
 bool GetCursorInfo(CURSORINFO* info){
     info->flags=useSystemCursor && nativeCursorCount>=0 ? CURSOR_SHOWING : 0;
     info->hCursor=info->flags ? reinterpret_cast<void*>(3) : nullptr;
@@ -306,7 +307,7 @@ struct CGameManager {
     int speechSkips=0;
     int linesRemaining=0;
     int HandleCancelKey(int key) {
-        assert(key==MOUSE_BUTTONRIGHT && hero.GetTalkingWith()==&npc);
+        assert(key==KEY_ESCAPE && hero.GetTalkingWith()==&npc);
         if (linesRemaining<=0) return 0;
         if (--linesRemaining==0) hero.speech.running=npc.speech.running=false;
         ++speechSkips;
@@ -537,7 +538,12 @@ int main(int argc, char** argv) {
     };
     DrawHook.ptr=[](zCViewDraw*,void*){BlitChoice(&View(),nullptr);};
     InputHook.ptr=[](int key){
-        if (key==KEY_ESCAPE) { ++nativeEsc; if (nativeManager.DlgChoice) View().IsDone=0; return 1; }
+        if (key==KEY_ESCAPE) {
+            ++nativeEsc;
+            if (hero.GetTalkingWith()==&npc && gameMan->linesRemaining>0) gameMan->HandleCancelKey(key);
+            if (nativeManager.DlgChoice) View().IsDone=0;
+            return 1;
+        }
         if (key==KEY_RETURN && ReadyToChoose(View())) return View().HandleEvent(key);
         if ((key & 0x7fff)==MOUSE_BUTTONRIGHT) { ++nativeRight; return 1; }
         if (key==KEY_UP) { ++nativeArrows; View().Select((std::max)(0,View().ChoiceSelected-1)); }
@@ -1068,7 +1074,7 @@ int main(int argc, char** argv) {
         assert(gameMan->speechSkips==beforeSkip+2 && nativeRight==beforeNativeRight);
         mouse->ReleaseRight();
         PollChoice();
-        assert(gameMan->speechSkips==beforeSkip+2 && nativeHandlers==beforeNativeChoice && nativeEsc==beforeEscape);
+        assert(gameMan->speechSkips==beforeSkip+2 && nativeHandlers==beforeNativeChoice && nativeEsc==beforeEscape+2);
         PollHook.ptr=[](){};
         hero.talkingWith=nullptr;
         nativeManager.Mode = Manager::INFO_MGR_MODE_INFO;
@@ -1141,83 +1147,31 @@ int main(int argc, char** argv) {
     const int nativeBeforeBusyClick=nativeLeft;
     ClickAt(firstNpcRow);
     assert(nativeHandlers==npcHandlers+1 && nativeLeft==nativeBeforeBusyClick);
+
     const int skipEsc=nativeEsc, skipRight=nativeRight, skipSpeech=gameMan->speechSkips;
     assert(DispatchInput(KEY_ESCAPE)==1 && nativeEsc==skipEsc+1);
-    assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && nativeRight==skipRight+1); // No line: leave native input alone.
+    assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && nativeRight==skipRight+1); // No dialogue partner.
+    PollChoice();
+
     hero.talkingWith=&npc;
-    gameMan->linesRemaining=2;
+    gameMan->linesRemaining=3;
     hero.speech.target=&npc;
     hero.speech.running=true;
     hero.events.messages={&hero.speech};
     auto* speechMouse=InventoryMouse::MouseEvents::active;
     speechMouse->InjectRight(cursor);
-    Tick(); Render();
+    speechMouse->InjectRight(cursor,WM_RBUTTONDBLCLK); // Same held press from another hook.
+    PollHook.ptr=[](){assert(DispatchInput(MOUSE_BUTTONRIGHT | 0x8000)==TRUE);};
     PollChoice();
     PollChoice();
-    assert(gameMan->speechSkips==skipSpeech+1 && gameMan->linesRemaining==1 && nativeRight==skipRight+1);
+    assert(nativeEsc==skipEsc+2 && gameMan->speechSkips==skipSpeech+1 && nativeRight==skipRight+1);
     speechMouse->ReleaseRight();
-
-    // A distinct double-click message after release is a fresh physical press.
-    speechMouse->InjectRight(cursor,WM_RBUTTONDBLCLK);
-    // This poll completes the native transition to answers. The pending speech
-    // press must already have reached the original handler for the outgoing line.
-    PollHook.ptr=[](){
-        auto& arriving=views[1];
-        arriving.ListTextLines.clear();
-        arriving.ListTextLines.push_back(&lines[0]);
-        arriving.Choices=1;
-        arriving.HasOpened=1;
-        arriving.HasClosed=0;
-        arriving.IsDone=0;
-        nativeManager.DlgChoice=&arriving;
-        nativeManager.IsWaitingForScript=0;
-        nativeManager.IsWaitingForSelection=1;
-        assert(ReadyToChoose(arriving));
-        assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE);
-    };
+    speechMouse->InjectRight(cursor,WM_RBUTTONDBLCLK); // Actual next press, after release.
+    speechMouse->ReleaseRight();
     PollChoice();
     PollHook.ptr=[](){};
-    speechMouse->ReleaseRight();
-    PollChoice();
-    assert(gameMan->speechSkips==skipSpeech+2 && gameMan->linesRemaining==0 && nativeRight==skipRight+1);
-    hero.talkingWith=nullptr;
-
-    // Ordinary output with no usable GetTalkingWithMessage result still
-    // uses the same native CancelKey as Escape, whichever actor is speaking.
-    nativeManager.DlgChoice=nullptr;
-    nativeManager.IsWaitingForScript=1;
-    nativeManager.IsWaitingForSelection=0;
-    hero.talkingWith=&npc;
-    const int nativeBeforeSpeakers=gameMan->speechSkips;
-    for (auto* speaker : {&npc,&hero}) {
-        speaker->speech.target=nullptr;
-        speaker->speech.running=true;
-        speaker->events.messages={&speaker->speech};
-        gameMan->linesRemaining=1;
-        speechMouse->InjectRight(cursor);
-        speechMouse->ReleaseRight(); // Even if both edges arrive before the engine polls.
-        PollHook.ptr=[](){assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE);};
-        PollChoice();
-        PollHook.ptr=[](){};
-        assert(!speaker->speech.running);
-    }
-    assert(gameMan->speechSkips==nativeBeforeSpeakers+2);
-    const int beforeUnowned=gameMan->speechSkips;
-    hero.speech.running=true;
-    hero.speech.target=&npc;
-    gameMan->linesRemaining=1;
-    speechMouse->InjectRight({-1,-1},WM_RBUTTONDOWN,false);
-    speechMouse->ReleaseRight(false);
-    assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && nativeRight==skipRight+2);
-    PollChoice(); // Click outside the client belongs to Windows/the native input path.
-    assert(hero.speech.running && gameMan->speechSkips==beforeUnowned);
-    npc.speech.running=true;
-    npc.speech.target=&hero;
-    speechMouse->InjectRight(cursor,WM_RBUTTONDOWN,false);
-    speechMouse->ReleaseRight(false);
-    PollChoice(); // Ambiguous concurrent outputs stay native.
-    assert(hero.speech.running && npc.speech.running && gameMan->speechSkips==beforeUnowned);
-    npc.speech.running=false;
+    assert(nativeEsc==skipEsc+3 && gameMan->speechSkips==skipSpeech+2);
+    assert(gameMan->linesRemaining==1 && hero.speech.running);
 
     speechMouse->InjectRight(cursor);
     speechMouse->ReleaseRight();
@@ -1225,38 +1179,31 @@ int main(int argc, char** argv) {
     arrived.target=&npc;
     arrived.running=true;
     hero.events.messages={&arrived};
-    PollChoice(); // One press is for one specific line, not the next in the queue.
-    assert(gameMan->speechSkips==beforeUnowned && arrived.running);
-    hero.events.messages={&hero.speech};
-    hero.speech.deleted=true;
-    speechMouse->InjectRight(cursor,WM_RBUTTONDOWN,false);
-    speechMouse->ReleaseRight(false);
-    PollChoice();
-    assert(gameMan->speechSkips==beforeUnowned);
-    hero.speech.deleted=false;
-    hero.talkingWith=nullptr;
-    speechMouse->InjectRight(cursor,WM_RBUTTONDOWN,false);
-    speechMouse->ReleaseRight(false);
-    assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && nativeRight==skipRight+3);
-    PollChoice(); // Unknown partner stays native; no unsafe StopRunningOU shortcut.
-    assert(hero.speech.running && gameMan->speechSkips==beforeUnowned);
-    hero.talkingWith=&npc;
-    assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE);
-    assert(!hero.speech.running && gameMan->speechSkips==beforeUnowned+1);
-    assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && gameMan->speechSkips==beforeUnowned+1);
-    PollChoice();
-    zCView caption;
-    caption.owner=screen;
-    decltype(caption.textLines)::Line captionLine{80};
-    decltype(caption.textLines) captionNode{nullptr,&captionLine};
-    caption.textLines.next=&captionNode;
-    ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]=&caption;
-    gameMan->linesRemaining=1;
+    PollChoice(); // Pending edge belongs to the old line, not the next one.
+    assert(nativeEsc==skipEsc+3 && arrived.running);
+
     speechMouse->InjectRight(cursor);
     speechMouse->ReleaseRight();
-    PollChoice(); // Stock voiced cutscene-player output may not expose an NPC queue event.
-    assert(gameMan->speechSkips==beforeUnowned+2);
-    ogame->array_view[oCGame::GAME_VIEW_CONVERSATION]=nullptr;
+    ++choiceGeneration;
+    PollChoice(); // Stale list generation.
+    assert(nativeEsc==skipEsc+3 && arrived.running);
+    speechMouse->InjectRight({-1,-1},WM_RBUTTONDOWN,false);
+    speechMouse->ReleaseRight(false);
+    assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && nativeRight==skipRight+2);
+    PollChoice(); // Outside the game client is not remapped.
+    assert(nativeEsc==skipEsc+3);
+
+    // DirectInput-first: one native Escape, no second one when the window
+    // observer catches the same physical press through a wrapper.
+    rightDown=true;
+    assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE);
+    speechMouse->InjectRight(cursor);
+    assert(DispatchInput(MOUSE_BUTTONRIGHT | 0x8000)==TRUE);
+    PollChoice();
+    assert(nativeEsc==skipEsc+4 && gameMan->speechSkips==skipSpeech+3);
+    speechMouse->ReleaseRight();
+    rightDown=false;
+    PollChoice();
     hero.talkingWith=nullptr;
     assert(PointerActive() && !input.enabled);
     nativeManager.IsWaitingForScript=0;
@@ -1294,17 +1241,12 @@ int main(int argc, char** argv) {
     nativeManager.IsWaitingForSelection=1;
     Tick(); Render();
     assert(frame->interactive && nativeTextures==npcTextures);
-    const int beforeChoiceRight=gameMan->speechSkips;
-    const int beforeChoiceNativeRight=nativeRight;
-    hero.talkingWith=&npc;
-    gameMan->linesRemaining=2;
+    const int beforeChoiceRight=nativeEsc;
     auto* choiceMouse=InventoryMouse::MouseEvents::active;
-    choiceMouse->InjectRight(cursor,WM_RBUTTONDOWN,false);
+    choiceMouse->InjectRight({-1,-1},WM_RBUTTONDOWN,false);
     choiceMouse->ReleaseRight(false);
     PollChoice();
-    assert(gameMan->speechSkips==beforeChoiceRight && gameMan->linesRemaining==2);
-    assert(nativeRight==beforeChoiceNativeRight && nativeHandlers==npcHandlers+1);
-    hero.talkingWith=nullptr;
+    assert(nativeEsc==beforeChoiceRight && nativeHandlers==npcHandlers+1);
     assert(ui->mouse.Position()==beforeNested && cursorWarps==0 && !input.enabled);
     assert(deviceChanges==beforeSwitch && deviceReleases==beforeRelease);
     PollChoice();
@@ -1351,6 +1293,19 @@ int main(int argc, char** argv) {
     CollectOptions(&nativeManager,nullptr);
     Tick(); Render();
     assert(frame->interactive && frame->choices.at(1)=="Show goods" && nativeTextures==npcTextures+1);
+    PollChoice(); // Native mouse was released after the previous trade press.
+    const int choiceEsc=nativeEsc, choiceRight=nativeRight;
+    auto* activeChoiceMouse=InventoryMouse::MouseEvents::active;
+    activeChoiceMouse->InjectRight(cursor);
+    assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && nativeEsc==choiceEsc);
+    PollChoice();
+    assert(nativeEsc==choiceEsc+1 && nativeRight==choiceRight && !PointerActive());
+    activeChoiceMouse->ReleaseRight();
+    PollChoice();
+    assert(nativeEsc==choiceEsc+1);
+    CollectOptions(&nativeManager,nullptr);
+    Tick(); PollChoice(); Render();
+    assert(frame && frame->interactive);
 
     // The stock training path is a nested INFO_MGR_MODE_CHOICE list.
     nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;
@@ -1492,7 +1447,35 @@ int main(int argc, char** argv) {
         DispatchInput(MOUSE_BUTTONLEFT);
         DispatchInput(MOUSE_BUTTONRIGHT);
         DispatchInput(KEY_ESCAPE);
-        assert(nativeLeft==beforeLeft+1 && nativeRight==beforeRight+1 && nativeEsc==beforeEsc+1);
+        assert(nativeLeft==beforeLeft+1 && nativeRight==beforeRight && nativeEsc==beforeEsc+2);
+        PollChoice(); // Native release.
+        // Stock ProcessEvents has an inline callback loop, not a DoEvents call.
+        PollGetKeyHook.ptr=[](zCInput_Win32*,void*,int,int) { return static_cast<unsigned short>(MOUSE_BUTTONRIGHT); };
+        assert(ReadPollKey(&input,nullptr,1,1)==MOUSE_BUTTONRIGHT); // Unrelated read is untouched.
+        PollHook.ptr=[](){
+            const auto mapped=ReadPollKey(&input,nullptr,1,1);
+            assert(mapped==KEY_ESCAPE);
+            assert(ReadPollKey(&input,nullptr,1,1)==MOUSE_BUTTONRIGHT);
+            InputHook(mapped); // The real poll's inline native callback dispatch.
+        };
+        rightDown=true;
+        PollChoice();
+        assert(nativeEsc==beforeEsc+3 && nativeRight==beforeRight);
+        PollHook.ptr=[](){assert(ReadPollKey(&input,nullptr,1,1)==0);}; // Held button cannot replay.
+        PollChoice();
+        assert(nativeEsc==beforeEsc+3);
+        rightDown=false;
+        PollHook.ptr=[](){};
+        PollChoice();
+        PollGetKeyHook.ptr=[](zCInput_Win32*,void*,int,int) { return static_cast<unsigned short>(KEY_ESCAPE); };
+        PollHook.ptr=[](){
+            const auto physical=ReadPollKey(&input,nullptr,1,1);
+            assert(physical==KEY_ESCAPE);
+            InputHook(physical);
+        };
+        PollChoice();
+        assert(nativeEsc==beforeEsc+4);
+        PollHook.ptr=[](){};
         assert(DispatchInput(KEY_RETURN)==1 && nativeHandlers==beforeAnswer+1);
         View().IsDone=0;
         var("INFOMANAGERANSWERPOSSIBLE",0);

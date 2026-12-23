@@ -139,15 +139,24 @@ const oCNpc* nativeNpc = nullptr;
 const oCNpc* nativePlayer = nullptr;
 const oCMobInter* nativeMob = nullptr;
 std::optional<Point> lastPointer;
-struct SpeechOutput {
-    const oCNpc* interlocutor;
+struct DialogueEscapeTarget {
+    const Manager* owner;
     const oCWorld* world;
-    const oCMsgConversation* message;
+    const oCNpc* hero;
+    const oCNpc* partner;
+    const oCMobInter* mob;
+    const zCViewDialogChoice* view;
+    const oCInfo* info;
     const void* subtitle;
-    bool operator==(const SpeechOutput&) const = default;
+    std::array<const oCMsgConversation*, 2> output;
+    unsigned long generation;
+    Manager::zTInfoMgrMode mode;
+    bool operator==(const DialogueEscapeTarget&) const = default;
 };
-std::optional<SpeechOutput> queuedSpeechSkip;
-bool nativeRightHandledThisPoll = false;
+std::vector<DialogueEscapeTarget> pendingDialogueEscapes;
+enum class EngineRightPress { Up, Forwarded, Escape };
+EngineRightPress engineRightPress = EngineRightPress::Up;
+bool awaitingPollKey = false;
 bool keyboardHighlight = true;
 
 struct Binding { int row, instance, action, order; std::string text; };
@@ -207,7 +216,6 @@ void DropFrame() {
 }
 
 void ReleasePointer() {
-    queuedSpeechSkip.reset();
     if (ui) ui->mouse.Leave();
 }
 
@@ -1113,7 +1121,7 @@ bool SuspendUnfocusedNpc() {
     return true;
 }
 
-bool CaptureRightPress();
+bool CaptureRightPress(bool pressed);
 
 bool SyncPointer() {
     if (YieldScriptDialogue()) return false;
@@ -2294,66 +2302,107 @@ void __fastcall GameRender(oCGame* game, void* edx) {
     }
 }
 
-std::optional<SpeechOutput> CurrentSpeechOutput() {
-    if (!CanKeepPointer() || !RealNpcDialogue() || !gameMan
-        || player->GetTalkingWith() != manager->Npc
-        || player->IsInGlobalCutscene() || manager->Npc->IsInGlobalCutscene()) return std::nullopt;
-    auto* choice = manager->DlgChoice;
-    if (manager->IsWaitingForSelection && choice && HasRows(*choice)) return std::nullopt;
-
-    // The native cancel path knows how to stop output units on both actors.
-    // Do not mistake GetTalkingWithMessage's queue search for an exact mapping
-    // of the current output to its listener; ordinary OU targets may be null.
-    const oCMsgConversation* active = nullptr;
-    for (auto* actor : {player, manager->Npc}) {
-        auto* listener = actor == player ? manager->Npc : player;
-        auto* events = actor->GetEM(FALSE);
-        if (!events) continue;
-        const int count = events->GetNumMessages();
-        if (count < 0 || count > 64) return std::nullopt;
-        for (int i = 0; i < count; ++i) {
-            auto* event = events->GetEventMessage(i);
-            auto* message = event ? zDYNAMIC_CAST<oCMsgConversation>(event) : nullptr;
-            if (!message || message->IsDeleted() || !message->IsInUse()) continue;
-            const auto subtype = message->GetSubType();
-            if (subtype != oCMsgConversation::EV_OUTPUT && subtype != oCMsgConversation::EV_OUTPUTSVM
-                && subtype != oCMsgConversation::EV_OUTPUTSVM_OVERLAY) continue;
-            if (subtype == oCMsgConversation::EV_OUTPUTSVM_OVERLAY
-                || (message->target && message->target != listener)) continue;
-            if (active) return std::nullopt;
-            active = message;
-        }
+std::optional<DialogueEscapeTarget> CurrentDialogueEscapeTarget() {
+    // This is a genuine active information-manager session, not an ambient
+    // subtitle, a trade/inventory/menu or a dialogue already closing.
+    if (!DialogEnvironmentAvailable() || !manager || manager->Player != player
+        || !manager->Npc || manager->IsDone || manager->IsWaitingForEnd || manager->IsWaitingForClose
+        || (!StandardChoiceMode() && !ActiveNpcSpeechSession())) return std::nullopt;
+    const auto* view = manager->DlgChoice;
+    if (view && view == manager->DlgStatus) return std::nullopt;
+    const bool visibleChoices = StandardChoiceMode() && view && view->ViewParent
+        && (manager->IsWaitingForOpen || manager->IsWaitingForSelection || HasRows(*view));
+    const auto* mob = player->GetInteractMob();
+    if (manager->Npc == player) {
+        if (!mob || (!visibleChoices && !manager->IsWaitingForScript && !miningRun)) return std::nullopt;
+    } else if (!visibleChoices && (player->GetTalkingWith() != manager->Npc
+               || !manager->IsWaitingForScript)) {
+        return std::nullopt;
     }
-    if (active) return SpeechOutput{manager->Npc, ogame->GetGameWorld(), active, nullptr};
-    // An ordinary voiced OU can be owned by the native cutscene player rather
-    // than an in-use oCMsgConversation. Accept actual conversation text while
-    // the same native partner is waiting, not an idle choice or ambient text.
+
     auto* speech = ogame->array_view[oCGame::GAME_VIEW_CONVERSATION];
     auto* line = speech && speech->owner == screen ? speech->textLines.GetNextInList() : nullptr;
-    if (line && line->GetData() && manager->IsWaitingForScript)
-        return SpeechOutput{manager->Npc, ogame->GetGameWorld(), nullptr, line->GetData()};
-    return std::nullopt;
+    // These identities only prevent an already queued mouse press from
+    // escaping the *next* spoken line. They never decide what Escape does.
+    std::array<const oCMsgConversation*, 2> output{};
+    if (!visibleChoices && manager->Npc != player) {
+        const std::array actors{player, manager->Npc};
+        for (std::size_t i = 0; i < actors.size(); ++i) {
+            auto* events = actors[i]->GetEM(FALSE);
+            const int count = events ? events->GetNumMessages() : 0;
+            for (int j = 0; j < count && j < 64; ++j) {
+                auto* event = events->GetEventMessage(j);
+                auto* message = event ? zDYNAMIC_CAST<oCMsgConversation>(event) : nullptr;
+                if (!message || message->IsDeleted() || !message->IsInUse()) continue;
+                if (message->GetSubType() != oCMsgConversation::EV_OUTPUT
+                    && message->GetSubType() != oCMsgConversation::EV_OUTPUTSVM) continue;
+                if (message->target && message->target != actors[1 - i]) continue;
+                output[i] = message;
+                break;
+            }
+        }
+    }
+    return DialogueEscapeTarget{manager, ogame->GetGameWorld(), player, manager->Npc, mob,
+        view, manager->Info, line ? line->GetData() : nullptr, output, choiceGeneration, manager->Mode};
 }
 
-bool CaptureRightPress() {
-    if (nativeRightHandledThisPoll) return false;
-    queuedSpeechSkip.reset();
-    if (ArcholosMiningActive()) return true;
-    queuedSpeechSkip = CurrentSpeechOutput();
-    return queuedSpeechSkip.has_value();
+bool CaptureRightPress(bool pressed) {
+    if (!pressed) {
+        engineRightPress = EngineRightPress::Up;
+        return false;
+    }
+    // A DirectInput edge can arrive before the corresponding window event.
+    if (engineRightPress != EngineRightPress::Up) return engineRightPress == EngineRightPress::Escape;
+    const auto target = CurrentDialogueEscapeTarget();
+    if (!target) return false;
+    if (pendingDialogueEscapes.size() < 8) pendingDialogueEscapes.push_back(*target);
+    return true;
 }
 
-void SkipSpeech() {
-    // Stock CGameManager sends RMB (and Escape when a menu cannot open) to
-    // this same callback. No simulated Escape, queue edits or voice shortcuts.
-    gameMan->HandleCancelKey(MOUSE_BUTTONRIGHT);
+enum class RightEscapeRoute { Native, Escape, Suppress };
+
+RightEscapeRoute RouteRightPress() {
+    if (finalShutdown) return RightEscapeRoute::Native;
+    if ((ui && ui->mouse.OwnsRightPress()) || engineRightPress == EngineRightPress::Escape)
+        return RightEscapeRoute::Suppress;
+    if (engineRightPress == EngineRightPress::Up) {
+        if ((!ui || !ui->mouse.RightWasDeclined()) && CurrentDialogueEscapeTarget()) {
+            engineRightPress = EngineRightPress::Escape;
+            return RightEscapeRoute::Escape;
+        }
+        engineRightPress = EngineRightPress::Forwarded;
+    }
+    return RightEscapeRoute::Native;
+}
+
+unsigned short __fastcall ReadPollKey(zCInput_Win32*, void*, int, int);
+auto PollGetKeyHook = Union::CreateHook(SIGNATURE_OF(&zCInput_Win32::GetKey),
+    &ReadPollKey, Union::HookType::Hook_Detours);
+unsigned short __fastcall ReadPollKey(zCInput_Win32* self, void* edx, int a, int b) {
+    // The stock ProcessEvents at 0x7A55C0 inlines its HandleEvent loop
+    // instead of calling DoEvents. Its first GetKey(1,1) is the only
+    // polled event we translate; downstream key reads are unmodified.
+    const bool nativeRead = awaitingPollKey && self == zinput && a == 1 && b == 1;
+    if (nativeRead) awaitingPollKey = false;
+    const auto key = PollGetKeyHook(self, edx, a, b);
+    if (!nativeRead || (key & 0x7fff) != MOUSE_BUTTONRIGHT) return key;
+    const auto route = RouteRightPress();
+    if (route == RightEscapeRoute::Suppress) return 0;
+    return route == RightEscapeRoute::Escape ? static_cast<unsigned short>(KEY_ESCAPE) : key;
 }
 
 int __cdecl DispatchInput(int);
 auto InputHook = Union::CreateHook(reinterpret_cast<void*>(0x007A5590), &DispatchInput, Union::HookType::Hook_Detours);
 int __cdecl DispatchInput(int key) {
     const int code = key & 0x7fff;
-    if (!finalShutdown && code == MOUSE_BUTTONRIGHT && ui && ui->mouse.OwnsRightPress()) return TRUE;
+    if (code == MOUSE_BUTTONRIGHT) {
+        const auto route = RouteRightPress();
+        if (route == RightEscapeRoute::Suppress) return TRUE;
+        if (route == RightEscapeRoute::Escape) {
+            DispatchInput(KEY_ESCAPE); // Exact keyboard path, including any native script handler.
+            return TRUE;
+        }
+    }
     if (finalShutdown || YieldScriptDialogue() || StatsMenuActive()) return InputHook(key);
     auto* choice = manager ? manager->DlgChoice : nullptr;
     if (key == KEY_ESCAPE && (frame || pointerSession || !handoff.OwnsUI())
@@ -2364,18 +2413,6 @@ int __cdecl DispatchInput(int key) {
     if (code == KEY_UP || code == KEY_DOWN || code == KEY_LEFT || code == KEY_RIGHT) {
         lastPointer = ui ? ui->mouse.Position() : std::nullopt;
         keyboardHighlight = true;
-    }
-    if (code == MOUSE_BUTTONRIGHT && ArcholosMiningActive()) {
-        UseNativeUI("auto-manual-right");
-        return TRUE;
-    }
-    if (key == MOUSE_BUTTONRIGHT && ui && ui->mouse.IsActive() && !ui->mouse.RightWasDeclined()) {
-        if (nativeRightHandledThisPoll) return TRUE;
-        if (CurrentSpeechOutput()) {
-            nativeRightHandledThisPoll = true;
-            SkipSpeech();
-            return TRUE;
-        }
     }
     if (code == MOUSE_BUTTONLEFT || code == MOUSE_WHEELUP || code == MOUSE_WHEELDOWN) {
         if ((CanKeepPointer() && ui && ui->mouse.BlocksNative()) || CurrentFrame(choice)) return TRUE;
@@ -2436,19 +2473,11 @@ void SyncPreviewHover(zCViewDialogChoice& choice, std::optional<Point> point) {
     if (row && *row >= 0 && *row < choice.Choices && *row != choice.ChoiceSelected) choice.Select(*row);
 }
 
-void RelaySpeechSkip() {
-    if (!ui || !ui->mouse.TakeRightPress()) return;
-    if (ArcholosMiningActive()) {
-        UseNativeUI("auto-manual-right");
-        return;
+void RelayDialogueEscapes() {
+    const auto pending = std::exchange(pendingDialogueEscapes, {});
+    for (const auto& target : pending) {
+        if (CurrentDialogueEscapeTarget() == target) DispatchInput(KEY_ESCAPE);
     }
-    const auto queued = std::exchange(queuedSpeechSkip, std::nullopt);
-    const auto current = queued ? CurrentSpeechOutput() : std::nullopt;
-    // Don't hand a press from an outgoing line to the next line, new choice
-    // list or speaker. A native duplicate cannot replay an accepted press.
-    if (!queued || current != queued) return;
-    nativeRightHandledThisPoll = true;
-    SkipSpeech();
 }
 
 void __cdecl PollChoice();
@@ -2460,6 +2489,7 @@ void __cdecl PollChoice() {
     }
     const auto sync = [] {
         const bool signaled = ui && ui->mouse.TakeFocusLoss();
+        if (signaled || !HasFocus()) pendingDialogueEscapes.clear();
         if (SuspendUnfocusedNpc()) return;
         if (!HasFocus() && (frame || pointerSession || handoff.State() == ChoiceHandoff::Phase::Pending
                            || handoff.State() == ChoiceHandoff::Phase::Confirmed)) {
@@ -2470,13 +2500,15 @@ void __cdecl PollChoice() {
         SyncPointer();
     };
     sync();
-    RelaySpeechSkip();
+    RelayDialogueEscapes();
+    const bool priorRead = std::exchange(awaitingPollKey, true);
     PollHook();
+    awaitingPollKey = priorRead;
     if (finalShutdown) return;
     if (ui) ui->mouse.AfterNativePoll();
     sync();
-    RelaySpeechSkip();
-    nativeRightHandledThisPoll = false;
+    RelayDialogueEscapes();
+    if (!(GetAsyncKeyState(VK_RBUTTON) & 0x8000)) engineRightPress = EngineRightPress::Up;
 
     if (!ui || !ui->mouse.IsActive()) return;
     const auto actions = ui->mouse.Take();
@@ -2499,7 +2531,10 @@ void __cdecl PollChoice() {
 
 void ResetSession() {
     recipeProof.reset();
-    nativeRightHandledThisPoll = false;
+    pendingDialogueEscapes.clear();
+    // A held physical press must stay consumed until release even on load.
+    if (engineRightPress == EngineRightPress::Up && (GetAsyncKeyState(VK_RBUTTON) & 0x8000))
+        engineRightPress = EngineRightPress::Forwarded;
     speechBounds.reset();
     miningRun.reset();
     bindings.clear();

@@ -6,7 +6,7 @@
 
 ## Версия 0.1.21: пропуск реплики правой кнопкой
 
-Правая кнопка пропускает текущую реплику героя или собеседника, в том числе когда движок временно не видит собеседника. Одна физическая кнопка не перескакивает через следующую реплику. Выбор ответа, Escape, торговля и штатные специальные окна не менялись.
+В активном диалоге правая кнопка работает точно как Escape. Удержание не повторяет действие, а отпущенная кнопка не переносит команду в следующую реплику или окно. Физический Escape и правая кнопка вне диалога не менялись.
 
 ## Версия 0.1.20: обычные меню ремесла в «Архолосе»
 
@@ -62,7 +62,7 @@
 
 На входе в штатный `CGameManager::Done` плагин освобождает курсор, ввод и свои `zCView`, пока игровой движок ещё жив. После начала окончательного выхода создание этих ресурсов отключено. Загрузка, новая игра и смена мира очищают только ресурсы текущего сеанса и допускают их повторное создание.
 
-Зелёная панель использует ход штатного открытия и закрытия. При закрытии она может показать последнюю копию строк, уже удалённых движком. Новый список строится заново после смены варианта или возврата из торговли. После первого подтверждённого списка курсор остаётся видимым и во время реплики. Левый клик выбирает только строку актуального готового списка, Escape и правая кнопка продолжают использовать штатный путь пропуска реплики. Подтверждённый ярлык добычи отображается при открытии и принимает клик только после готовности штатного выбора.
+Зелёная панель использует ход штатного открытия и закрытия. При закрытии она может показать последнюю копию строк, уже удалённых движком. Новый список строится заново после смены варианта или возврата из торговли. После первого подтверждённого списка курсор остаётся видимым и во время реплики. Левый клик выбирает только строку актуального готового списка, правая кнопка в активном диалоге вызывает тот же штатный Escape, что и клавиатура. Подтверждённый ярлык добычи отображается при открытии и принимает клик только после готовности штатного выбора.
 
 Автоматический повтор доступен только на подтверждённой золотой жиле в проверенной русской сборке «Одиссеи» 2.7.5.2 вкладка «Добыть всю руду» подаёт штатный выбор один раз. Следующий вызов возможен только после callback, прироста счётчика добычи и свежего готового списка той же жилы. В подтверждённых автоциклах скрываются фон и текст штатного окна выбора. Положительные пороги его активных переходов открытия и закрытия ограничены 40 мс. Менеджер по-прежнему ждёт штатные флаги завершения, игровые анимации, события и сообщения сохраняются. Общая длительность в игре ещё не замерена. При Escape, исчерпании, смене цели, отказе или отсутствии прогресса управление остаётся у штатного UI.
 
@@ -70,7 +70,7 @@
 
 На Windows запустите `Build-Windows.ps1`. Результат — `release/G2NRInteractions.vdf`. CI собирает пакет и выполняет переносимый стенд. Стенд с имитацией движка и сверка скриптов не заменяют запуск игры. Проверка с G2NRinventory также требует запуска обоих VDF в игре.
 
-Archolos 2.0.1 recipe lists can use the custom rows under the native ingredients/properties panel at supported resolutions. The original card, item render, quantities and native tab keys are unchanged. Hover selects but does not confirm; a physical left click uses the native choice action. Plain Adanos prayer has custom rows, while scripted vows and equipment previews remain native. Right-click speech now goes through the stock cancel callback used by Esc, not a separate message or voice stop.
+Archolos 2.0.1 recipe lists can use the custom rows under the native ingredients/properties panel at supported resolutions. The original card, item render, quantities and native tab keys are unchanged. Hover selects but does not confirm; a physical left click uses the native choice action. Plain Adanos prayer has custom rows, while scripted vows and equipment previews remain native.
 
 Archolos 2.0.1: the ship captain’s verified trialogs with Jorn and Timo use the custom choice rows and spoken-dialogue background during native camera playback. Only painting changes: the original list retains its input, selection, confirmation and camera, and the original spoken text keeps its native positioning, colours and timings. Other cutscenes keep their existing behavior.
 
@@ -85,3 +85,5 @@ Archolos 2.0.1: ordinary Innos, Beliar and Adanos altar lists, including their s
 Archolos 2.0.1: Markus's stock trophy selection and quantities can use the custom rows under the native preview. Visible rows must exactly match the game-owned choices and audited callbacks; no new sales, prices, quantities or rewards are implemented by the plugin. Other merchant menus keep their existing behavior.
 
 Archolos 2.0.1: on supported recipe screens, a taller scrollable list sits above the native Ingredients/Properties card and shares its width and theme. The native card remains at its original coordinates with its original text, model, tabs and handlers. The selected tint follows the actual displayed native card; small, busy or unverified layouts keep their safe former placement. Markus's trophy menus and other Gothic variants retain their existing layouts.
+
+Inside an active dialogue, right-click follows the exact same native Escape event path as the keyboard. It never uses a separate speech skip; repeats, release and duplicate window/engine reports do not send another Escape. Combat, inventory, trade, menus and ordinary mouse input outside dialogue are unchanged.
