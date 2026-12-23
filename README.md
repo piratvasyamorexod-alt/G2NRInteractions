@@ -93,3 +93,5 @@ Right mouse uses the same native Escape callback without forfeiting ordinary dia
 Verified Archolos recipe stations use their shared native preview coordinate for an upper preview and a scrollable lower list. The runtime positioning operand is restored on departure, and unknown or too-small layouts retain their original safe arrangement. The card model, ingredients, colours and tabs always remain native.
 
 Rune making and upgrades now use the verified native recipe tables, preserving one-item transactions. The Adanos altar uses its verified visible root and linked native prayer/vision choices only when the game is ready for selection; executing actions and unknown/robe menus keep stock ownership.
+
+Verified Adanos robe blessings and the mana/health toggle use the native mode-2 card above our expanded list; the native item and transaction remain unchanged. Other/unknown card types stay native.

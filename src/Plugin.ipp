@@ -77,10 +77,16 @@ struct Visuals {
     }
 };
 
-enum class ArcholosList { None, Recipe, Prayer, TrophyOffer };
+enum class ArcholosList { None, Recipe, Prayer, TrophyOffer, PrayerPreview };
 
+bool HasStackedPreview(ArcholosList list) {
+    return list == ArcholosList::Recipe || list == ArcholosList::PrayerPreview;
+}
 bool HasPreviewPanel(ArcholosList list) {
-    return list == ArcholosList::Recipe || list == ArcholosList::TrophyOffer;
+    return HasStackedPreview(list) || list == ArcholosList::TrophyOffer;
+}
+bool IsPrayerList(ArcholosList list) {
+    return list==ArcholosList::Prayer || list==ArcholosList::PrayerPreview;
 }
 
 struct Frame {
@@ -731,6 +737,9 @@ constexpr PrayerEntry adanosPrayers[]{
     {"PC_PRAY_ADANOS_PRAY", 2, {adanosPrayer, 0x7c893b87u}, true},
     {"PC_PRAY_ADANOS_MANAPERLEVEL",300,{{"PC_PRAY_ADANOS_MANAPERLEVEL_INFO",2830961,246,0x7509320eu},0x7271d58du}},
     {"PC_PRAY_ADANOS_HPPERLEVEL",301,{{"PC_PRAY_ADANOS_MANAPERLEVEL_INFO",2830961,246,0x7509320eu},0x7271d58du}},
+    {"PC_PRAY_ADANOS_CHANGEARMOR_ADANOS_ONETIME",500,{{"PC_PRAY_ADANOS_CHANGEARMOR_ADANOS_ONETIME_INFO",2832611,301,0x528c6cdeu},0x7c110c16u}},
+    {"PC_PRAY_ADANOS_CHANGEARMOR_ADANOS",501,{{"PC_PRAY_ADANOS_CHANGEARMOR_ADANOS_INFO",2833034,52,0x1167d6d3u},0xcabb024bu}},
+    {"PC_PRAY_ADANOS_CHANGEARMOR_NORMAL",502,{{"PC_PRAY_ADANOS_CHANGEARMOR_NORMAL_INFO",2833208,52,0x38a454f8u},0xa31d60bcu}},
     {"PC_PRAY_ADANOS_PEACEKEEPER",800,{{"PC_PRAY_ADANOS_PEACEKEEPER_INFO",2826935,3803,0x4e603e1bu},0xc99306a3u}},
     {"PC_PRAY_ADANOS_MG102_SECRET",1,{{"PC_PRAY_ADANOS_MG102_SECRET_INFO",2823296,103,0xef3b0a65u},0}},
     {"PC_PRAY_ADANOS_MG104_VOW",1,{{"PC_PRAY_ADANOS_MG104_VOW_INFO",2831466,136,0x521c2a79u},0x3e6f6ce1u}},
@@ -812,12 +821,43 @@ bool VerifiedAdanosChoices(const oCInfo& info,const zCViewDialogChoice& view,boo
     return !node && (seen&1u) && (!prayer || (seen&2u));
 }
 
-bool MatchesArcholosPrayer(int production) {
+constexpr RecipeFingerprint adanosCardLookup{{"CRAFTINGVIEW_CHECKARMORS_MAGE",11050784,1897,0x8fc1440cu},0x8e07ca70u,1};
+bool VerifiedAdanosPreview(bool alternate) {
+    auto variants=alternate?recipeAlternate:recipeOriginal;
+    for (const auto& script:recipeScripts) variants=MatchRecipeScript(script,variants);
+    if (!variants || !MatchRecipeScript(adanosCardLookup,variants)) return false;
+    const auto open=ScriptInt("CRAFTINGVIEW_ISOPEN",true);
+    if (open==0) return true;
+    if (open!=1 || ScriptInt("CV_CURRENTMODE",true)!=2
+        || ScriptInt("CRAFTINGVIEW_DLG",true).value_or(0)==0) return false;
+    const auto item=ScriptInt("CV_CURRENTITEM",true);
+    if (!item || *item<=0) return false;
+    auto* symbol=parser->GetSymbol(*item);
+    const int base=parser->GetIndex(zSTRING("C_ITEM"));
+    if (!symbol || symbol->type!=zPAR_TYPE_INSTANCE || base<0 || parser->GetBaseClass(symbol)!=base) return false;
+    // Exact return set of the Adanos and ordinary robe branches, plus the
+    // blessing toggle's informational native item. Never calculate the tier,
+    // execute the price callback or manufacture a preview object.
+    for (const char* name : {"ITAR_MAGE_ADANOS","ITAR_MAGE_ADANOS_TIER2","ITAR_MAGE_ADANOS_TIER3",
+        "ITAR_MAGE_ADANOS_CIRCLE2","ITAR_MAGE_ADANOS_CIRCLE2_TIER2","ITAR_MAGE_ADANOS_CIRCLE2_TIER3",
+        "ITAR_MAGE_ADANOS_CIRCLE3","ITAR_MAGE_ADANOS_CIRCLE3_TIER2","ITAR_MAGE_ADANOS_CIRCLE3_TIER3",
+        "ITAR_MAGE_ADANOS_CIRCLE4","ITAR_MAGE_ADANOS_CIRCLE4_TIER2","ITAR_MAGE_ADANOS_CIRCLE4_TIER3",
+        "ITAR_MAGE","ITAR_MAGE_TIER2","ITAR_MAGE_TIER3",
+        "ITAR_MAGE_CIRCLE2","ITAR_MAGE_CIRCLE2_TIER2","ITAR_MAGE_CIRCLE2_TIER3",
+        "ITAR_MAGE_CIRCLE3","ITAR_MAGE_CIRCLE3_TIER2","ITAR_MAGE_CIRCLE3_TIER3",
+        "ITAR_MAGE_CIRCLE4","ITAR_MAGE_CIRCLE4_TIER2","ITAR_MAGE_CIRCLE4_TIER3","ITFS_MANAPERLEVEL"})
+        if (ScriptInstance(*item,name)) return true;
+    return false;
+}
+
+bool MatchesArcholosPrayer(int production,bool& preview) {
+    preview=false;
     auto* view = manager->DlgChoice;
     const bool adanos=AdanosContext();
     if (adanos && (!view || !ReadyToChoose(*view))) return false;
     if (adanos && manager->Mode==Manager::INFO_MGR_MODE_INFO) adanosGuard->verifiedRoot=false;
-    if (collector || !RecipeListShape(view) || ScriptInt("CRAFTINGVIEW_ISOPEN", true) != 0) {
+    if (collector || !RecipeListShape(view)
+        || ((!adanos || manager->Mode!=Manager::INFO_MGR_MODE_INFO) && ScriptInt("CRAFTINGVIEW_ISOPEN",true)!=0)) {
         if (adanos && manager->Mode==Manager::INFO_MGR_MODE_INFO && !collector) adanosGuard->verifiedRoot=false;
         return false;
     }
@@ -851,8 +891,14 @@ bool MatchesArcholosPrayer(int production) {
             && std::all_of(bindings.begin(), bindings.end(), [&](const Binding& b) {
                 return find(b.instance, b.action, b.order, false);
             });
-        if (adanos) adanosGuard->verifiedRoot=verified;
-        return verified;
+        if (!adanos) return verified;
+        if (!verified) return false;
+        preview=std::any_of(bindings.begin(),bindings.end(),[](const Binding& b) {
+            return b.order==300 || b.order==301 || b.order==500 || b.order==501 || b.order==502;
+        });
+        if (preview ? !VerifiedAdanosPreview(alternate) : ScriptInt("CRAFTINGVIEW_ISOPEN",true)!=0) return false;
+        adanosGuard->verifiedRoot=true;
+        return true;
     }
     return false;
 }
@@ -965,9 +1011,10 @@ ArcholosList ArcholosListOverlay() {
         recipeProof.reset();
         return ArcholosList::None;
     }
-    if (*mode == 6 && MatchesArcholosPrayer(*production)) {
+    bool prayerPreview=false;
+    if (*mode == 6 && MatchesArcholosPrayer(*production,prayerPreview)) {
         recipeProof.reset();
-        return ArcholosList::Prayer;
+        return prayerPreview?ArcholosList::PrayerPreview:ArcholosList::Prayer;
     }
     for (const auto& station : recipeStations) {
         if (ScriptInt(station.production, true) != production) continue;
@@ -1137,7 +1184,7 @@ bool GameOwnsDialogue() {
     // consumes the keyboard while typing. Do not send a simulated Enter there.
     if (ScriptInt("INFOMANAGERANSWERPOSSIBLE", false).value_or(0)
         || ScriptInt("INFOMANAGERANSWERMODE", false).value_or(0)) return true;
-    if (adanos) return ArcholosListOverlay()!=ArcholosList::Prayer;
+    if (adanos) return !IsPrayerList(ArcholosListOverlay());
 
     if (ArcholosListOverlay() != ArcholosList::None) return false;
 
@@ -1647,7 +1694,7 @@ void SyncRecipeLayout() {
     if (!live) {ReleaseRecipeLayout(true);return;}
     if (!HasFocus() || ogame->IsOnPause()) return;
     const auto box=NativePreviewCardBounds(screen->psizex,screen->psizey,ogame->hpBar->vsizex,true);
-    if (!box || ArcholosListOverlay()!=ArcholosList::Recipe || !RecipeLayoutFits(*box)
+    if (!box || !HasStackedPreview(ArcholosListOverlay()) || !RecipeLayoutFits(*box)
         || !RecipeRefreshAvailable()) {ReleaseRecipeLayout(true);return;}
     auto variants=recipeEither;
     for (const auto& script:recipeScripts) variants=MatchRecipeScript(script,variants);
@@ -1840,7 +1887,7 @@ int RecipeDisplayedSelection(const Frame& current) {
     // When the card is visible, the stock script records the row it last
     // rendered. A stationary mouse after scrolling may point to a different
     // row without issuing a new native Select.
-    if (current.archolosList == ArcholosList::Recipe && ScriptInt("CRAFTINGVIEW_ISOPEN", true) == 1) {
+    if (HasStackedPreview(current.archolosList) && ScriptInt("CRAFTINGVIEW_ISOPEN", true) == 1) {
         const auto displayed = ScriptInt("CRAFTINGVIEWLASTCHOICE", true);
         if (displayed && *displayed >= 0 && *displayed < static_cast<int>(current.choices.size()))
             return *displayed;
@@ -1922,7 +1969,7 @@ bool PrepareChoice(zCViewDialogChoice& view) {
     const auto mode = HasArcholosDialogueScripts() ? ArcholosListOverlay() : ArcholosList::None;
     const auto recipeTop = HasPreviewPanel(mode) ? RecipePanelTop() : std::optional<int>(0);
     if (!recipeTop) { ReportRecipeLayout(); return false; }
-    const auto recipeCard = mode == ArcholosList::Recipe ? RecipeStackedCard() : std::nullopt;
+    const auto recipeCard = HasStackedPreview(mode) ? RecipeStackedCard() : std::nullopt;
     if (!frame || !SameSession(*frame, &view) || !SameChoices(*frame, view)
         || frame->generation != choiceGeneration || frame->subtitleCeiling != ceiling
         || frame->archolosList != mode || frame->previewTop != *recipeTop || frame->recipeCard != recipeCard) {
@@ -1968,6 +2015,7 @@ bool PrepareChoice(zCViewDialogChoice& view) {
         if (!panel) panel = build(font);
         if (!panel) {
             if (mode == ArcholosList::Recipe) ReportRecipeLayout();
+            else if (mode == ArcholosList::PrayerPreview) TraceChoice("prayer-preview-layout",manager);
             return false;
         }
         panel->Follow(view.ChoiceSelected);
@@ -2134,7 +2182,7 @@ bool CurrentFrame(zCViewDialogChoice* choice) {
         && ReadyToChoose(*choice) && HasRows(*choice)
         && SameSession(*frame, choice) && SameChoices(*frame, *choice) && frame->generation == choiceGeneration
         && (!HasPreviewPanel(frame->archolosList) || RecipePanelTop() == frame->previewTop)
-        && (frame->archolosList != ArcholosList::Recipe || RecipeStackedCard() == frame->recipeCard)
+        && (!HasStackedPreview(frame->archolosList) || RecipeStackedCard() == frame->recipeCard)
         && (frame->archolosList != ArcholosList::TrophyOffer || MatchesArcholosMarkusTrophies());
 }
 
@@ -2551,7 +2599,7 @@ void __fastcall PrepareSpeech(zCView* self, void* edx, const zSTRING& speaker, c
 // -> DrawItems -> Blit. Its labels, arrows and 3D item are separate draws.
 bool VerifiedRecipeCardView(zCView* self) {
     if (finalShutdown || loadDepth || !rendering || !frame || !frame->interactive
-        || (!frame->panel.abovePreview && !frame->panel.belowPreview) || !frame->recipeCard || frame->archolosList != ArcholosList::Recipe
+        || (!frame->panel.abovePreview && !frame->panel.belowPreview) || !frame->recipeCard || !HasStackedPreview(frame->archolosList)
         || !ogame || !screen || !zrenderer || !manager || !manager->DlgChoice || !self || self == screen
         || !self->backTex || (self->owner && self->owner != screen)) return false;
     const auto handle = ScriptInt("CRAFTINGVIEW_DLG", true);
@@ -2563,7 +2611,7 @@ bool VerifiedRecipeCardView(zCView* self) {
         || ScriptInt("CRAFTINGVIEW_RENDERDLG", true).value_or(0) == 0) return false;
     return SubtitleCeiling() == frame->subtitleCeiling && !StatsMenuActive()
         && RecipeStackedCard() == frame->recipeCard && CurrentFrame(manager->DlgChoice)
-        && ArcholosListOverlay() == ArcholosList::Recipe
+        && ArcholosListOverlay() == frame->archolosList
         && MatchesPreviewCardBounds({self->pposx, self->pposy, self->psizex, self->psizey}, *frame->recipeCard);
 }
 
@@ -2838,7 +2886,7 @@ void ClickChoice(zCViewDialogChoice& choice, Point point) {
     if (!selected) return;
     if (frame->panel.close.Contains(point)
         && ExitIndex(frame->choices, manager->IndexBye, ExitDescriptor()) != *selected) return;
-    const bool adanosPrayerClick=frame->archolosList==ArcholosList::Prayer && AdanosContext();
+    const bool adanosPrayerClick=IsPrayerList(frame->archolosList) && AdanosContext();
     const int confirm = frame->archolosList == ArcholosList::None || adanosPrayerClick ? KEY_RETURN : MOUSE_BUTTONLEFT;
     SubmitChoice(choice, *selected, confirm);
 }

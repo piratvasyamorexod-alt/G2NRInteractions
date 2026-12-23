@@ -2138,6 +2138,9 @@ int main(int argc, char** argv) {
             {"PRAYIDOL_S1", {0,158,194,41,165}, {0,13,246,88,197}},
             {"PRAY_ADANOS_S1", {0,208,83,118,152}, {2,16,247,9,204}},
             {"PC_PRAY_ADANOS_PRAY_INFO", {0,103,88,179,76}, {2,1,182,65,144}},
+            {"PC_PRAY_ADANOS_CHANGEARMOR_ADANOS_ONETIME_INFO", {0,141,3,2,61}, {2,119,82,146,104}},
+            {"PC_PRAY_ADANOS_CHANGEARMOR_ADANOS_INFO", {3,12,51,5,37}, {2,137,208,57,116}},
+            {"PC_PRAY_ADANOS_CHANGEARMOR_NORMAL_INFO", {2,4,187,49,133}, {3,43,60,135,0}},
             {"PC_PRAY_ADANOS_MANAPERLEVEL_INFO", {3,122,224,41,207}, {2,18,3,24,139}},
             {"PC_PRAY_ADANOS_PEACEKEEPER_INFO", {1,47,15,52,35}, {0,143,93,227,37}},
             {"PC_PRAY_ADANOS_MG102_SECRET_INFO", {0,232,14,41,151}, {0,232,14,41,151}},
@@ -2168,6 +2171,11 @@ int main(int argc, char** argv) {
         };
         for (const bool alternate : {false,true}) for (int deity=0;deity<3;++deity) {
             const auto& station=prayerStations[deity];
+            if (deity==2) {
+                installCore(alternate);
+                placeRecipe(adanosCardLookup,adanosCardLookup.offset+(alternate?15:0),
+                    alternate?std::array<unsigned char,5>{2,213,43,82,105}:std::array<unsigned char,5>{0,55,243,228,251});
+            }
             const int production=deity==0 ? 5 : deity==1 ? 7 : 43;
             var(station.production,production,true);
             var("PLAYER_MOBSI_PRODUCTION",production);
@@ -2187,7 +2195,7 @@ int main(int argc, char** argv) {
             CollectOptions(&nativeManager,nullptr);
             View().Select(0);
             Render();
-            assert(frame && frame->interactive && frame->archolosList==ArcholosList::Prayer);
+            assert(frame && frame->interactive && frame->archolosList==(deity==2?ArcholosList::PrayerPreview:ArcholosList::Prayer));
             if (deity==0 && !alternate) {
                 const int before=nativeHandlers;
                 ClickAt(frame->panel.Row(1));
@@ -2196,8 +2204,33 @@ int main(int argc, char** argv) {
                 ResetHandoff();
             }
 
-            // Preview and contradictory identity must always be native, even
-            // if the row text has not yet changed and the card is closed.
+            // A real Adanos robe/buff card stays native but its verified root
+            // uses the expanded list. Only native row selection changes on hover.
+            if (deity==2) {
+                const auto& robe=station.entries[3]; // one-time blessing, exact stock action
+                assert(robe.order==500);
+                row(1,robe,"Bless robe");
+                CollectOptions(&nativeManager,nullptr);View().Select(1);Render();
+                assert(frame && frame->interactive && frame->archolosList==ArcholosList::PrayerPreview);
+                parser->ids["C_ITEM"]=150001;parser->ids["ITAR_MAGE_ADANOS"]=63050;
+                auto& item=parser->symbols["ITAR_MAGE_ADANOS"];item.type=zPAR_TYPE_INSTANCE;item.base=150001;
+                var("CV_CURRENTMODE",2,true);var("CV_CURRENTITEM",63050,true);
+                var("CRAFTINGVIEW_DLG",cardSkinHandle,true);var("CRAFTINGVIEW_ISOPEN",1,true);
+                var("CRAFTINGVIEWLASTCHOICE",1,true);
+                cursor={0,0};Render();
+                assert(frame && frame->interactive && frame->archolosList==ArcholosList::PrayerPreview);
+                const int before=nativeHandlers;
+                const auto target=frame->panel.Row(0);
+                cursor={target.x+2,target.y+2};PollChoice();
+                assert(View().ChoiceSelected==0 && nativeHandlers==before);
+                var("CV_CURRENTITEM",111111,true);checkNative(); // foreign card
+                var("CV_CURRENTITEM",63050,true);Render();assert(frame && frame->interactive);
+                var("CV_CURRENTMODE",1,true);checkNative(); // foreign mode
+                var("CRAFTINGVIEW_ISOPEN",0,true);var("CRAFTINGVIEW_DLG",0,true);
+                row(1,station.entries[1],"Gift");CollectOptions(&nativeManager,nullptr);Render();
+                assert(frame && frame->interactive && frame->archolosList==ArcholosList::PrayerPreview);
+            }
+            // Contradictory/foreign preview must remain native.
             var("CRAFTINGVIEW_ISOPEN",1,true);
             checkNative();
             var("CRAFTINGVIEW_ISOPEN",0,true);
