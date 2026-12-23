@@ -419,6 +419,8 @@ void OpenMine() {
 void NativeExit() {
     const int before = nativeEsc;
     assert(DispatchInput(KEY_ESCAPE) == 1);
+    // The test fixture explicitly ends the UI; a real Escape may leave it open.
+    if (frame || PointerActive()) UseNativeUI("test-native-termination");
     assert(nativeEsc == before + 1 && !frame && !PointerActive());
     PollChoice(); // Drain the captured press before testing a fresh native click.
     const int beforeLeft = nativeLeft;
@@ -1296,14 +1298,17 @@ int main(int argc, char** argv) {
     assert(frame->interactive && frame->choices.at(1)=="Show goods" && nativeTextures==npcTextures+1);
     PollChoice(); // Native mouse was released after the previous trade press.
     const int choiceEsc=nativeEsc, choiceRight=nativeRight;
+    PollGetKeyHook.ptr=[](zCInput_Win32*,void*,int,int){return static_cast<unsigned short>(0);};
+    PollHook.ptr=[](){const auto key=ReadPollKey(&input,nullptr,1,1);if(key)InputHook(key);};
     auto* activeChoiceMouse=InventoryMouse::MouseEvents::active;
     activeChoiceMouse->InjectRight(cursor);
     assert(DispatchInput(MOUSE_BUTTONRIGHT)==TRUE && nativeEsc==choiceEsc);
     PollChoice();
-    assert(nativeEsc==choiceEsc+1 && nativeRight==choiceRight && !PointerActive());
+    assert(nativeEsc==choiceEsc+1 && nativeRight==choiceRight && PointerActive() && handoff.OwnsUI());
     activeChoiceMouse->ReleaseRight();
     PollChoice();
     assert(nativeEsc==choiceEsc+1);
+    PollHook.ptr=[](){};
     CollectOptions(&nativeManager,nullptr);
     Tick(); PollChoice(); Render();
     assert(frame && frame->interactive);

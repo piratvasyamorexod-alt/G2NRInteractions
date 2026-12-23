@@ -87,3 +87,5 @@ Archolos 2.0.1: Markus's stock trophy selection and quantities can use the custo
 Archolos 2.0.1: on supported recipe screens, a taller scrollable list sits above the native Ingredients/Properties card and shares its width and theme. The native card remains at its original coordinates with its original text, model, tabs and handlers. The selected tint follows the actual displayed native card; small, busy or unverified layouts keep their safe former placement. Markus's trophy menus and other Gothic variants retain their existing layouts.
 
 Inside an active dialogue, right-click follows the exact same native Escape event path as the keyboard. It never uses a separate speech skip; repeats, release and duplicate window/engine reports do not send another Escape. Combat, inventory, trade, menus and ordinary mouse input outside dialogue are unchanged.
+
+Right mouse uses the same native Escape callback without forfeiting ordinary dialogue presentation, and a focus loss temporarily suspends the pointer even in self dialogues.

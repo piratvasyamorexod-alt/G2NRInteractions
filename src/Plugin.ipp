@@ -1106,13 +1106,16 @@ zCFont* LargerDialogueFont(zCFont* original, bool speech, Accept accept) {
     return nullptr;
 }
 
-bool SuspendUnfocusedNpc() {
+bool SuspendUnfocusedDialogue() {
     if (HasFocus()) {
         handoff.Resume(GetTickCount64());
         return false;
     }
-    if (!RealNpcDialogue() || miningRun) return false;
-
+    // Real focus loss is a temporary suspension, not a rejected choice.
+    // Self dialogues (crafting/prayer) are genuine manager sessions too.
+    if (miningRun || !ogame || !player || !manager || finalShutdown || loadDepth
+        || (!RealNpcDialogue() && !(ActiveChoiceSession() && manager->Npc == player
+                && player->GetInteractMob()))) return false;
     // Keep the native list and its presentation snapshot. Retire only the input lease.
     handoff.Suspend(GetTickCount64());
     InvalidateChoice();
@@ -1821,7 +1824,7 @@ void __fastcall TrackManager(Manager* self, void* edx) {
     }
     manager = self;
     UpdateHook(self, edx);
-    if (finalShutdown || SuspendUnfocusedNpc()) return;
+    if (finalShutdown || SuspendUnfocusedDialogue()) return;
     auto* choice = self->DlgChoice;
     if (frame && !CurrentFrame(choice)) {
         if (ChoiceContext(choice) && SameView(*frame, choice)) InvalidateChoice();
@@ -2104,8 +2107,10 @@ void DrawChoicePass(zCViewDraw* self, DrawNative native) {
     }
     const bool interactive = paint && fresh && scale >= 1.0f && handoff.OwnsUI() && ReadyToChoose(*choice);
     if (interactive && !SyncPointer()) {
-        if (RealNpcDialogue()) InvalidateChoice();
-        else UseNativeUI("mouse-unavailable");
+        // Re-acquiring a renderer/window after Alt+Tab may take another frame.
+        InvalidateChoice();
+        ReleasePointer();
+        TraceChoice("mouse-lease-retry", manager);
         native();
         return;
     }
@@ -2280,7 +2285,7 @@ void __fastcall GameRender(oCGame* game, void* edx) {
     }
     const bool outer = !rendering && game == ogame;
     if (outer) {
-        SuspendUnfocusedNpc();
+        SuspendUnfocusedDialogue();
         rendering = true;
         drewChoice = false;
     }
@@ -2306,17 +2311,18 @@ std::optional<DialogueEscapeTarget> CurrentDialogueEscapeTarget() {
     // This is a genuine active information-manager session, not an ambient
     // subtitle, a trade/inventory/menu or a dialogue already closing.
     if (!DialogEnvironmentAvailable() || !manager || manager->Player != player
-        || !manager->Npc || manager->IsDone || manager->IsWaitingForEnd || manager->IsWaitingForClose
+        || !manager->Npc || manager->IsDone
         || (!StandardChoiceMode() && !ActiveNpcSpeechSession())) return std::nullopt;
     const auto* view = manager->DlgChoice;
     if (view && view == manager->DlgStatus) return std::nullopt;
     const bool visibleChoices = StandardChoiceMode() && view && view->ViewParent
+        && !manager->IsWaitingForClose && !manager->IsWaitingForEnd
         && (manager->IsWaitingForOpen || manager->IsWaitingForSelection || HasRows(*view));
     const auto* mob = player->GetInteractMob();
     if (manager->Npc == player) {
-        if (!mob || (!visibleChoices && !manager->IsWaitingForScript && !miningRun)) return std::nullopt;
-    } else if (!visibleChoices && (player->GetTalkingWith() != manager->Npc
-               || !manager->IsWaitingForScript)) {
+        if (!mob || manager->IsWaitingForEnd || manager->IsWaitingForClose
+            || (!visibleChoices && !manager->IsWaitingForScript && !miningRun)) return std::nullopt;
+    } else if (!visibleChoices && player->GetTalkingWith() != manager->Npc) {
         return std::nullopt;
     }
 
@@ -2342,8 +2348,12 @@ std::optional<DialogueEscapeTarget> CurrentDialogueEscapeTarget() {
             }
         }
     }
+    const bool speechInFlight = output[0] || output[1];
+    if (manager->Npc != player && !visibleChoices
+        && !speechInFlight && !line && !manager->IsWaitingForScript) return std::nullopt;
+    // A native active output is more stable than the rebuilt subtitle line.
     return DialogueEscapeTarget{manager, ogame->GetGameWorld(), player, manager->Npc, mob,
-        view, manager->Info, line ? line->GetData() : nullptr, output, choiceGeneration, manager->Mode};
+        view, manager->Info, !speechInFlight && line ? line->GetData() : nullptr, output, choiceGeneration, manager->Mode};
 }
 
 bool CaptureRightPress(bool pressed) {
@@ -2356,6 +2366,7 @@ bool CaptureRightPress(bool pressed) {
     const auto target = CurrentDialogueEscapeTarget();
     if (!target) return false;
     if (pendingDialogueEscapes.size() < 8) pendingDialogueEscapes.push_back(*target);
+    engineRightPress = EngineRightPress::Escape;
     return true;
 }
 
@@ -2375,6 +2386,19 @@ RightEscapeRoute RouteRightPress() {
     return RightEscapeRoute::Native;
 }
 
+bool TakeDialogueEscape() {
+    while (!pendingDialogueEscapes.empty()) {
+        const auto target = pendingDialogueEscapes.front();
+        pendingDialogueEscapes.erase(pendingDialogueEscapes.begin());
+        if (CurrentDialogueEscapeTarget() == target) return true;
+    }
+    return false;
+}
+int NativeDialogueEscape() {
+    if (miningRun) UseNativeUI("escape-auto");
+    TraceChoice("rmb-native-dispatch", manager);
+    return KEY_ESCAPE;
+}
 unsigned short __fastcall ReadPollKey(zCInput_Win32*, void*, int, int);
 auto PollGetKeyHook = Union::CreateHook(SIGNATURE_OF(&zCInput_Win32::GetKey),
     &ReadPollKey, Union::HookType::Hook_Detours);
@@ -2385,10 +2409,17 @@ unsigned short __fastcall ReadPollKey(zCInput_Win32* self, void* edx, int a, int
     const bool nativeRead = awaitingPollKey && self == zinput && a == 1 && b == 1;
     if (nativeRead) awaitingPollKey = false;
     const auto key = PollGetKeyHook(self, edx, a, b);
-    if (!nativeRead || (key & 0x7fff) != MOUSE_BUTTONRIGHT) return key;
+    if (!nativeRead) return key;
+    const auto code = key & 0x7fff;
+    // When the free pointer is owned by Win32, its native DirectInput device
+    // is disabled. Feed the captured edge into the actual native key read,
+    // not a separate choice cancellation route. Respect real keyboard keys.
+    if (!code && TakeDialogueEscape()) return static_cast<unsigned short>(NativeDialogueEscape());
+    if (code != MOUSE_BUTTONRIGHT) return key;
     const auto route = RouteRightPress();
-    if (route == RightEscapeRoute::Suppress) return 0;
-    return route == RightEscapeRoute::Escape ? static_cast<unsigned short>(KEY_ESCAPE) : key;
+    if (route == RightEscapeRoute::Suppress)
+        return TakeDialogueEscape() ? static_cast<unsigned short>(NativeDialogueEscape()) : 0;
+    return route == RightEscapeRoute::Escape ? static_cast<unsigned short>(NativeDialogueEscape()) : key;
 }
 
 int __cdecl DispatchInput(int);
@@ -2399,14 +2430,14 @@ int __cdecl DispatchInput(int key) {
         const auto route = RouteRightPress();
         if (route == RightEscapeRoute::Suppress) return TRUE;
         if (route == RightEscapeRoute::Escape) {
-            DispatchInput(KEY_ESCAPE); // Exact keyboard path, including any native script handler.
-            return TRUE;
+            return InputHook(NativeDialogueEscape()); // Original native callback chain.
         }
     }
     if (finalShutdown || YieldScriptDialogue() || StatsMenuActive()) return InputHook(key);
     auto* choice = manager ? manager->DlgChoice : nullptr;
-    if (key == KEY_ESCAPE && (frame || pointerSession || !handoff.OwnsUI())
-        && (miningRun || !CanKeepPointer() || CurrentFrame(choice))) UseNativeUI("escape");
+    // Stock ProcessEvents has an inline native callback loop. Escape there
+    // doesn't forfeit presentation; the DoEvents route must do the same.
+    if (key == KEY_ESCAPE && miningRun) UseNativeUI("escape-auto");
     if (miningRun && (key == KEY_RETURN || key == KEY_NUMPADENTER)) UseNativeUI("manual-enter");
     if ((key == KEY_RETURN || key == KEY_NUMPADENTER) && (frame || !handoff.OwnsUI()))
         TraceChoice("native-enter", manager);
@@ -2482,10 +2513,7 @@ bool DialogueRightHeld() {
 }
 
 void RelayDialogueEscapes() {
-    const auto pending = std::exchange(pendingDialogueEscapes, {});
-    for (const auto& target : pending) {
-        if (CurrentDialogueEscapeTarget() == target) DispatchInput(KEY_ESCAPE);
-    }
+    if (TakeDialogueEscape()) InputHook(NativeDialogueEscape());
 }
 
 void __cdecl PollChoice();
@@ -2498,7 +2526,7 @@ void __cdecl PollChoice() {
     const auto sync = [] {
         const bool signaled = ui && ui->mouse.TakeFocusLoss();
         if (signaled || !HasFocus()) pendingDialogueEscapes.clear();
-        if (SuspendUnfocusedNpc()) return;
+        if (SuspendUnfocusedDialogue()) return;
         if (!HasFocus() && (frame || pointerSession || handoff.State() == ChoiceHandoff::Phase::Pending
                            || handoff.State() == ChoiceHandoff::Phase::Confirmed)) {
             UseNativeUI("focus-loss");
@@ -2508,14 +2536,16 @@ void __cdecl PollChoice() {
         SyncPointer();
     };
     sync();
-    RelayDialogueEscapes();
     const bool priorRead = std::exchange(awaitingPollKey, true);
     PollHook();
+    const bool bypassedStockRead = awaitingPollKey;
     awaitingPollKey = priorRead;
     if (finalShutdown) return;
     if (ui) ui->mouse.AfterNativePoll();
     sync();
-    RelayDialogueEscapes();
+    // A wrapper which bypasses stock GetKey can still use the same original
+    // DoEvents callbacks. Never replay a second callback after a stock poll.
+    if (bypassedStockRead) RelayDialogueEscapes();
     if (!DialogueRightHeld()) engineRightPress = EngineRightPress::Up;
 
     if (!ui || !ui->mouse.IsActive()) return;
