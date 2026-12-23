@@ -83,3 +83,5 @@ Archolos 2.0.1 scroll copying: read its live category using the exact const-flag
 Archolos 2.0.1: ordinary Innos, Beliar and Adanos altar lists, including their stock prayer/vision choices, can use the custom rows. The game still owns confirmation, rewards and payments; a robe preview, scripted vow, unverified quest row or unknown script build keeps native presentation.
 
 Archolos 2.0.1: Markus's stock trophy selection and quantities can use the custom rows under the native preview. Visible rows must exactly match the game-owned choices and audited callbacks; no new sales, prices, quantities or rewards are implemented by the plugin. Other merchant menus keep their existing behavior.
+
+Archolos 2.0.1: on supported recipe screens, a taller scrollable list sits above the native Ingredients/Properties card and shares its width and theme. The native card remains at its original coordinates with its original text, model, tabs and handlers. The selected tint follows the actual displayed native card; small, busy or unverified layouts keep their safe former placement. Markus's trophy menus and other Gothic variants retain their existing layouts.

@@ -153,6 +153,8 @@ struct zCView{
     int speechEffect{};
     zCFont* font=&mock::font;
     zCOLOR fontColor{};
+    zCOLOR color{};
+    int alphafunc{}, alpha=255;
     int pposx{},pposy{},psizex{1920},psizey{1080};
     int vposx{},vposy{},vsizex{8192},vsizey{8192};
     int px1=50,py1=50,px2=8142,py2=8142;
@@ -1642,10 +1644,30 @@ int main(int argc, char** argv) {
             parser->symbols[f.symbol]={zPAR_TYPE_FUNC,f.parameters,offset,zPAR_FLAG_CONST,{}};
         };
         const auto originalShow = [&] {placeRecipe(recipeScripts[0],recipeScripts[0].offset,{0,187,114,26,143});};
+        const auto checkPreviewLayout = [&] {
+            assert(frame);
+            if (frame->archolosList==ArcholosList::Recipe && frame->panel.abovePreview) {
+                assert(frame->recipeCard);
+                assert(frame->panel.frame.x == frame->recipeCard->x && frame->panel.frame.w == frame->recipeCard->w);
+                assert(frame->panel.frame.Bottom() <= frame->recipeCard->y-6);
+            } else assert(frame->panel.frame.y>=*RecipePanelTop());
+        };
         const auto installCore = [&](bool alt) {
             const int shift=alt ? 15 : 0;
             if (alt) placeRecipe(recipeScripts[0],recipeScripts[0].offset+shift,{1,222,142,234,98});
             else originalShow();
+            const auto body=recipeCode.begin()+recipeScripts[0].offset+shift;
+            std::fill(body+325,body+411,0);
+            const auto tail=alt ? std::array<unsigned char,5>{0,221,72,146,179} : std::array<unsigned char,5>{0,13,224,126,234};
+            std::copy(tail.begin(),tail.end(),body+406);
+            assert(std::string_view(recipeCardGeometryScripts[1].symbol)=="VIEWPTR_CREATECENTERPXL");
+            placeRecipe(recipeCardGeometryScripts[1],recipeCardGeometryScripts[1].offset,{0,1,172,158,49});
+            assert(std::string_view(recipeCardGeometryScripts[2].symbol)=="VIEWPTR_CREATECENTER");
+            placeRecipe(recipeCardGeometryScripts[2],recipeCardGeometryScripts[2].offset,{0,113,154,189,48});
+            assert(std::string_view(recipeCardGeometryScripts[3].symbol)=="VIEWPTR_CREATE");
+            placeRecipe(recipeCardGeometryScripts[3],recipeCardGeometryScripts[3].offset,{1,166,102,124,9});
+            assert(std::string_view(recipeCardGeometryScripts[4].symbol)=="_VIEWPTR_CREATEINTOPTR");
+            placeRecipe(recipeCardGeometryScripts[4],recipeCardGeometryScripts[4].offset,{0,118,220,212,150});
             placeRecipe(recipeScripts[1],recipeScripts[1].offset,{0,68,13,18,60});
             placeRecipe(recipeScripts[2],recipeScripts[2].offset+shift,
                         alt ? std::array<unsigned char,5>{2,201,216,54,169} : std::array<unsigned char,5>{6,74,1,238,163});
@@ -1705,7 +1727,8 @@ int main(int argc, char** argv) {
             View().Select(0);
             Render();
             assert(frame && frame->interactive && frame->archolosList==ArcholosList::Recipe);
-            assert(frame->panel.frame.y>=*RecipePanelTop());
+            checkPreviewLayout();
+            assert(frame->panel.abovePreview);
             var(station.category,1,which!=1);
             checkNative(); // Foreign category flags must not be accepted.
             if (which==1) {
@@ -1834,7 +1857,8 @@ int main(int argc, char** argv) {
             screen->psizex=w;
             screen->psizey=h;
             Render();
-            assert(recipeProof && frame && frame->interactive && frame->panel.frame.y>=*RecipePanelTop());
+            assert(recipeProof && frame && frame->interactive);
+            checkPreviewLayout();
         }
         // Native Back hides the card. The same list remains styled, and
         // hovering changes native selection without committing the recipe.
@@ -1953,14 +1977,72 @@ int main(int argc, char** argv) {
             screen->psizex=width;
             screen->psizey=height;
             Render();
-            assert(frame && frame->panel.frame.y>=*RecipePanelTop());
+            checkPreviewLayout();
         }
         screen->psizex=640; screen->psizey=360;
         Render(); // No safe vertical fit under an oversized stock card.
         assert(!frame && !PointerActive());
         screen->psizex=beforeW; screen->psizey=beforeH;
         Render();
-        assert(frame && frame->previewTop==expectedTop);
+
+        assert(frame && frame->previewTop==expectedTop && frame->panel.abovePreview && frame->recipeCard);
+        const auto box=*frame->recipeCard;
+        const std::vector<std::string> longRecipeList{
+            "Back","Scavenger skewer with pumpkin","Boiled eggs","Forest berry juice",
+            "Beef in cider","Stew with mushrooms","Mutton with herbs","Smoked fish",
+            "Baked bread","Mushroom soup","Bread with cheese","Porridge with honey"
+        };
+        const auto measureMock=[](std::string_view text){return static_cast<int>(text.size())*9;};
+        auto tall=BuildPanel(1920,1080,17,longRecipeList,-1,measureMock,0,0,*expectedTop,box);
+        assert(tall && tall->abovePreview && tall->capacity>=10 && tall->frame.Bottom()<=box.y-6);
+        assert(tall->Hit({tall->Row(8).x+3,tall->Row(8).y+1})==8);
+        assert(!BuildPanel(1920,1080,17,longRecipeList,-1,measureMock,box.y,0,*expectedTop,box));
+        assert(!NativePreviewCardBounds(640,360,1000)); // Small viewport preserves the old fallback.
+        assert(!NativePreviewCardBounds(1920,1080,8192)); // Oversized stock card.
+
+        // The script's int is compared with the real live view; no conversion
+        // is used to dereference it. Draw-time tint is completely restored.
+        zCView card;
+        card.backTex=&card;
+        card.pposx=box.x; card.pposy=box.y; card.psizex=box.w; card.psizey=box.h;
+        card.color=Ink(0xffccbbaau); card.alpha=173; card.alphafunc=4;
+        const auto cardSkinHandle=static_cast<int>(static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&card)));
+        var("CRAFTINGVIEW_DLG",cardSkinHandle,true);
+        var("CRAFTINGVIEW_RENDERDLG",1,true);
+        var("CRAFTINGVIEW_ISOPEN",1,true);
+        var("CRAFTINGVIEWLASTCHOICE",0,true);
+        View().Select(1);
+        Render();
+        assert(frame && frame->selected==1 && RecipeDisplayedSelection(*frame)==0);
+        const bool previousRendering=rendering;
+        rendering=true;
+        const auto* oldColorTexture=ui->visuals->color.backTex;
+        assert(VerifiedRecipeCardView(&card));
+        PaintSpeechFrame(&card,nullptr);
+        assert(lastNativeViewTexture==oldColorTexture && card.backTex==&card);
+        assert(card.color.dword==0xffccbbaau && card.alpha==173 && card.alphafunc==4);
+        assert(card.pposx==box.x && card.pposy==box.y && card.psizex==box.w && card.psizey==box.h);
+        card.pposx+=7;
+        assert(!VerifiedRecipeCardView(&card));
+        PaintSpeechFrame(&card,nullptr);
+        assert(lastNativeViewTexture==&card);
+        card.pposx-=7;
+        var("CRAFTINGVIEW_DLG",1,true);
+        assert(!VerifiedRecipeCardView(&card));
+        rendering=previousRendering;
+        var("CRAFTINGVIEW_ISOPEN",0,true);
+        var("CRAFTINGVIEW_DLG",0,true);
+        var("CRAFTINGVIEW_RENDERDLG",0,true);
+        assert(RecipeDisplayedSelection(*frame)==1);
+
+        // A modified renderer factory downgrades to the verified old list.
+        recipeCode[recipeCardGeometryScripts[1].offset]^=1;
+        Render();
+        assert(frame && !frame->panel.abovePreview && frame->panel.frame.y>=*expectedTop);
+        recipeCode[recipeCardGeometryScripts[1].offset]^=1;
+        Render();
+        assert(frame && frame->panel.abovePreview);
+
         // An unknown recipe card script must leave the entire screen native.
         recipeCode[recipeScripts[0].offset]^=1;
         checkNative();

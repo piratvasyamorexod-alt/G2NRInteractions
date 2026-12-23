@@ -93,6 +93,7 @@ struct Frame {
     int scrollDelta{}, subtitleCeiling{}, previewTop{};
     ArcholosList archolosList = ArcholosList::None;
     std::optional<Point> previewPointer;
+    std::optional<Box> recipeCard;
     unsigned long generation{};
     bool interactive = false;
     bool hidden = false;
@@ -847,6 +848,29 @@ std::optional<int> RecipePanelTop() {
     return RecipeListTop(screen->psizex, screen->psizey, ogame->hpBar->vsizex);
 }
 
+
+constexpr RecipeFingerprint recipeCardGeometryScripts[]{
+    // Verify the exact creation and registration of the native background,
+    // beyond the shorter prefix already required by the original lower list.
+    {{"CRAFTINGVIEW_SHOW", 11052681, 411, 0xb89bead8u}, 0xe3ddf47eu, 3},
+    {{"VIEWPTR_CREATECENTERPXL", 95381, 91, 0x44174e47u}, 0, 4},
+    {{"VIEWPTR_CREATECENTER", 95159, 111, 0x1f56ef9du}, 0, 4},
+    {{"VIEWPTR_CREATE", 94748, 77, 0xc7c23f4fu}, 0, 4},
+    {{"_VIEWPTR_CREATEINTOPTR", 94604, 144, 0xbd649125u}, 0, 5}
+};
+
+std::optional<Box> RecipeStackedCard() {
+    if (!screen || !ogame || !ogame->hpBar) return std::nullopt;
+    const auto box = NativePreviewCardBounds(screen->psizex, screen->psizey, ogame->hpBar->vsizex);
+    if (!box) return std::nullopt;
+    auto variants = recipeEither;
+    for (const auto& script : recipeCardGeometryScripts) {
+        variants = MatchRecipeScript(script, variants);
+        if (!variants) return std::nullopt;
+    }
+    return box;
+}
+
 bool ArcholosPreviewOwnsList() {
     // The preview may be hidden on entry or while "Back" is selected.
     // Scope ownership to the native menu, not to visibility of its preview.
@@ -1465,6 +1489,18 @@ void PaintCursor(Visuals& view, Point point) {
     sprite.Blit();
 }
 
+int RecipeDisplayedSelection(const Frame& current) {
+    // When the card is visible, the stock script records the row it last
+    // rendered. A stationary mouse after scrolling may point to a different
+    // row without issuing a new native Select.
+    if (current.archolosList == ArcholosList::Recipe && ScriptInt("CRAFTINGVIEW_ISOPEN", true) == 1) {
+        const auto displayed = ScriptInt("CRAFTINGVIEWLASTCHOICE", true);
+        if (displayed && *displayed >= 0 && *displayed < static_cast<int>(current.choices.size()))
+            return *displayed;
+    }
+    return current.selected;
+}
+
 void PaintChoice(Visuals& view, const Frame& current, zCFont* font, float scale, bool nativeOnly = false) {
     const auto& panel = current.panel;
     const auto box = panel.frame;
@@ -1475,7 +1511,9 @@ void PaintChoice(Visuals& view, const Frame& current, zCFont* font, float scale,
         keyboardHighlight = !point;
     }
     const auto highlight = nativeOnly ? ChoiceHighlight{current.selected}
-        : current.interactive ? panel.Highlight(point, keyboardHighlight, current.selected) : ChoiceHighlight{};
+        : (current.interactive && current.archolosList == ArcholosList::Recipe)
+            ? ChoiceHighlight{RecipeDisplayedSelection(current)}
+            : current.interactive ? panel.Highlight(point, keyboardHighlight, current.selected) : ChoiceHighlight{};
 
     const auto alpha = zrenderer->GetAlphaBlendSource();
     zrenderer->SetAlphaBlendSource(zRND_ALPHA_SOURCE_MATERIAL);
@@ -1537,9 +1575,10 @@ bool PrepareChoice(zCViewDialogChoice& view) {
     const auto mode = HasArcholosDialogueScripts() ? ArcholosListOverlay() : ArcholosList::None;
     const auto recipeTop = HasPreviewPanel(mode) ? RecipePanelTop() : std::optional<int>(0);
     if (!recipeTop) { ReportRecipeLayout(); return false; }
+    const auto recipeCard = mode == ArcholosList::Recipe ? RecipeStackedCard() : std::nullopt;
     if (!frame || !SameSession(*frame, &view) || !SameChoices(*frame, view)
         || frame->generation != choiceGeneration || frame->subtitleCeiling != ceiling
-        || frame->archolosList != mode || frame->previewTop != *recipeTop) {
+        || frame->archolosList != mode || frame->previewTop != *recipeTop || frame->recipeCard != recipeCard) {
         DropFrame();
         std::vector<std::string> choices;
         choices.reserve(view.Choices);
@@ -1556,6 +1595,11 @@ bool PrepareChoice(zCViewDialogChoice& view) {
             };
             const auto mining = CurrentMining(view, false);
             const int tabWidth = mining ? measure(MiningLabel(mining->profile)) : 0;
+            if (recipeCard) {
+                if (auto upper = BuildPanel(screen->psizex, screen->psizey, chosen->GetFontY(), choices,
+                                            exit, measure, ceiling, tabWidth, *recipeTop, recipeCard))
+                    return upper;
+            }
             auto panel = BuildPanel(screen->psizex, screen->psizey, chosen->GetFontY(), choices,
                                     exit, measure, ceiling, tabWidth, *recipeTop);
             if (!panel && tabWidth)
@@ -1581,7 +1625,7 @@ bool PrepareChoice(zCViewDialogChoice& view) {
                             ogame->GetGameWorld(), nativeFont, font, manager->Mode, screen->psizex, screen->psizey,
                             view.ChoiceSelected, 0, ceiling, *recipeTop, mode,
                             HasPreviewPanel(mode) && ui ? ui->mouse.Position() : std::nullopt,
-                            choiceGeneration, false, false,
+                            recipeCard, choiceGeneration, false, false,
                             std::move(choices), std::move(*panel)});
     }
     if (frame->selected != view.ChoiceSelected) {
@@ -1740,6 +1784,7 @@ bool CurrentFrame(zCViewDialogChoice* choice) {
         && ReadyToChoose(*choice) && HasRows(*choice)
         && SameSession(*frame, choice) && SameChoices(*frame, *choice) && frame->generation == choiceGeneration
         && (!HasPreviewPanel(frame->archolosList) || RecipePanelTop() == frame->previewTop)
+        && (frame->archolosList != ArcholosList::Recipe || RecipeStackedCard() == frame->recipeCard)
         && (frame->archolosList != ArcholosList::TrophyOffer || MatchesArcholosMarkusTrophies());
 }
 
@@ -2147,12 +2192,57 @@ void __fastcall PrepareSpeech(zCView* self, void* edx, const zSTRING& speaker, c
     PrepareSpeechHook(self, edx, speaker, text, duration, color);
 }
 
+
+// Archolos draws its preview through LeGo's VIEWPTR_RENDER -> zCView::Render
+// -> DrawItems -> Blit. Its labels, arrows and 3D item are separate draws.
+bool VerifiedRecipeCardView(zCView* self) {
+    if (finalShutdown || loadDepth || !rendering || !frame || !frame->interactive
+        || !frame->panel.abovePreview || !frame->recipeCard || frame->archolosList != ArcholosList::Recipe
+        || !ogame || !screen || !zrenderer || !manager || !manager->DlgChoice || !self || self == screen
+        || !self->backTex || (self->owner && self->owner != screen)) return false;
+    const auto handle = ScriptInt("CRAFTINGVIEW_DLG", true);
+    // Compare the script's 32-bit handle with the already live engine argument.
+    // Never derive/dereference a C++ pointer from the script's integer.
+    if (!handle || !*handle || static_cast<std::uint32_t>(*handle)
+            != static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(self))
+        || ScriptInt("CRAFTINGVIEW_ISOPEN", true) != 1
+        || ScriptInt("CRAFTINGVIEW_RENDERDLG", true).value_or(0) == 0) return false;
+    return SubtitleCeiling() == frame->subtitleCeiling && !StatsMenuActive()
+        && RecipeStackedCard() == frame->recipeCard && CurrentFrame(manager->DlgChoice)
+        && ArcholosListOverlay() == ArcholosList::Recipe
+        && MatchesPreviewCardBounds({self->pposx, self->pposy, self->psizex, self->psizey}, *frame->recipeCard);
+}
+
 // Keep the native draw path for opening, fading and closing. Only the texture
 // changes during Blit; the native view still owns the original and its FX state.
 void __fastcall PaintSpeechFrame(zCView*, void*);
 auto SpeechFrameHook = Union::CreateHook(SIGNATURE_OF(&zCView::Blit),
     &PaintSpeechFrame, Union::HookType::Hook_Detours);
 void __fastcall PaintSpeechFrame(zCView* self, void* edx) {
+    if (VerifiedRecipeCardView(self)) {
+        if (auto* view = EnsureVisuals(); view && view->color.backTex) {
+            const Box card{self->pposx, self->pposy, self->psizex, self->psizey};
+            auto* background = std::exchange(self->backTex, view->color.backTex);
+            const auto ink = std::exchange(self->color, Ink(Background));
+            const auto blend = std::exchange(self->alphafunc, zRND_ALPHA_FUNC_BLEND);
+            const auto opacity = std::exchange(self->alpha, 255);
+            SpeechFrameHook(self, edx); // Keep native viewport, text and layering.
+            self->backTex = background;
+            self->color = ink;
+            self->alphafunc = blend;
+            self->alpha = opacity;
+            const auto previousZoom = std::exchange(view->zoom, ChoiceZoom{card, 1.0f});
+            const auto alpha = zrenderer->GetAlphaBlendSource();
+            zrenderer->SetAlphaBlendSource(zRND_ALPHA_SOURCE_MATERIAL);
+            view->Fill({card.x, card.y, card.w, 1}, Border);
+            view->Fill({card.x, card.Bottom() - 1, card.w, 1}, Border);
+            view->Fill({card.x, card.y + 1, 1, card.h - 2}, Border);
+            view->Fill({card.Right() - 1, card.y + 1, 1, card.h - 2}, Border);
+            zrenderer->SetAlphaBlendSource(alpha);
+            view->zoom = previousZoom;
+            return;
+        }
+    }
     const bool shipSkin = !finalShutdown && !loadDepth && ogame && screen && zrenderer
         && self == ogame->array_view[oCGame::GAME_VIEW_CONVERSATION] && self->owner == screen
         && VerifiedShipTrialog();
