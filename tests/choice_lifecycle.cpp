@@ -2115,15 +2115,9 @@ int main(int argc, char** argv) {
         preview.instance=703;
         preview.pd.information=704;
         preview.pd.nr=0;
-        Render();
-        assert(frame && frame->interactive && frame->archolosList==ArcholosList::Prayer);
-        const int prayerBefore=nativeHandlers;
-        ClickAt(frame->panel.Row(1));
-        assert(nativeHandlers==prayerBefore+1 && View().confirmedKey==MOUSE_BUTTONLEFT);
-        View().IsDone=0;
-        ResetHandoff();
+        checkNative(); // The old unverified shortcut must never grab a native prayer.
         preview.instance=705;
-        checkNative(); // Vow/armour/mage quest: not the plain prayer menu.
+        checkNative(); // Unknown nested/robe/quest route stays native.
 
         // Actual Archolos 2.0.1 altar routes: all four ordinary Innos
         // rows in the reported screenshot, its hardcore variant, and the
@@ -2144,6 +2138,14 @@ int main(int argc, char** argv) {
             {"PRAYIDOL_S1", {0,158,194,41,165}, {0,13,246,88,197}},
             {"PRAY_ADANOS_S1", {0,208,83,118,152}, {2,16,247,9,204}},
             {"PC_PRAY_ADANOS_PRAY_INFO", {0,103,88,179,76}, {2,1,182,65,144}},
+            {"PC_PRAY_ADANOS_MANAPERLEVEL_INFO", {3,122,224,41,207}, {2,18,3,24,139}},
+            {"PC_PRAY_ADANOS_PEACEKEEPER_INFO", {1,47,15,52,35}, {0,143,93,227,37}},
+            {"PC_PRAY_ADANOS_MG102_SECRET_INFO", {0,232,14,41,151}, {0,232,14,41,151}},
+            {"PC_PRAY_ADANOS_MG104_VOW_INFO", {3,5,136,38,30}, {0,102,189,65,156}},
+            {"PC_PRAY_ADANOS_PRAY_BACK", {2,41,169,210,137}, {2,41,169,210,137}},
+            {"PC_PRAY_ADANOS_PRAY_NOPAY", {1,9,30,98,221}, {1,175,124,56,110}},
+            {"PC_PRAY_SUMMONSTATS_CHECK_BACK", {2,87,101,208,122}, {2,87,101,208,122}},
+            {"PC_PRAY_SUMMONSTATS_CHECK_WOLF", {1,15,95,193,187}, {1,248,85,11,211}},
         };
         const auto installPrayer = [&](const PrayerScript& script, bool alternate) {
             const auto it=std::find_if(std::begin(prayerFixtures),std::end(prayerFixtures),[&](const PrayerFixture& f) {
@@ -2172,7 +2174,7 @@ int main(int argc, char** argv) {
             var("CRAFTINGVIEW_ISOPEN",0,true);
             installPrayer(station.start,alternate);
             for (const auto& entry : station.entries) installPrayer(entry.action,alternate);
-            optionCount=deity==2 ? 3 : 4;
+            optionCount=4;
             nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
             nativeManager.Info=nullptr;
             row(0,station.entries.front(),"Pray.");
@@ -2212,18 +2214,103 @@ int main(int argc, char** argv) {
             checkNative();
             --options[0].instance;
 
-            // Both ordinary branches are verified, without invoking scripts.
+            // Recollect a valid root after the contradictory fixture.
+            CollectOptions(&nativeManager,nullptr);Render();
+            assert(frame && frame->interactive);
             for (auto* sub : {&options[0],&options[optionCount-2]}) {
                 nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;
                 nativeManager.Info=sub;
+                std::array<oCInfoChoice,2> pc{};
+                std::array<NativeChoiceNode,2> pn{};
+                std::array<NativeLine,2> pr{};
+                if (deity==2) {
+                    const auto choices=sub==&options[0]?std::span<const PrayerScript>(adanosPrayerChoices):std::span<const PrayerScript>(adanosVisionChoices);
+                    View().ListTextLines.clear(); View().Choices=2;View().ChoiceSelected=0;
+                    for (int i=0;i<2;++i) {
+                        installPrayer(choices[i],alternate);
+                        const int id=149000+i;
+                        parser->ids[choices[i].original.symbol]=id;
+                        pc[i]={zSTRING(i?"Pray or vision":"Back"),id};
+                        pn[i]={&pc[i],i==0?&pn[1]:nullptr};
+                        pr[i].Text=pc[i].Text; View().ListTextLines.push_back(&pr[i]);
+                    }
+                    sub->listChoices.next=&pn[0];
+                    ++choiceGeneration;
+                }
                 Render();
                 assert(frame && frame->interactive && frame->archolosList==ArcholosList::Prayer);
+                if (deity==2) {
+                    const auto previousHandlers=nativeHandlers;
+                    nativeManager.IsWaitingForScript=1;
+                    checkNative(); // Executing/transitioning prayer owns native input.
+                    assert(!CurrentDialogueEscapeTarget() && nativeHandlers==previousHandlers);
+                    nativeManager.IsWaitingForScript=0;
+                    Render();assert(frame && frame->interactive && PointerActive());
+                    // One real keyboard-style confirmation of the already selected row.
+                    ClickAt(frame->panel.Row(1));
+                    assert(nativeHandlers==previousHandlers+1 && View().confirmedKey==KEY_RETURN);
+                    View().IsDone=0;ResetHandoff();
+                    ++pc[1].Function;checkNative(); // contradictory callback, same text
+                    --pc[1].Function;
+                    Render();assert(frame && frame->interactive);
+                }
                 var("POTIONALCHEMY_INSTANCE",1,true);
-                if (deity!=2 || alternate || sub!=&options[0]) checkNative(); // Preserved pre-existing Adanos path.
+                checkNative();
                 var("POTIONALCHEMY_INSTANCE",-1,true);
+                if (deity==2) {
+                    sub->listChoices.next=nullptr;
+                    nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;nativeManager.Info=nullptr;
+                    CollectOptions(&nativeManager,nullptr);Render();
+                }
             }
             nativeManager.IndexBye=oldBye;
         }
+        // Native rune creation and upgrade: separate categories, direct
+        // exact one-item callback; no artificial amount selection.
+        var("MOBSI_BUFFRUNE",10,true);var("PLAYER_MOBSI_PRODUCTION",10);
+        var("CRAFTINGVIEW_DIALOGMODE",0);var("MAKERUNE_INSTANCE",-1,true);
+        var("MAKERUNE_INFO",-1,true);
+        parser->ids["MAKERUNE_INSTANCE"]=79767;
+        parser->ids["C_RECIPE"]=151000;parser->ids["C_INFO"]=151001;
+        for (const bool alt:{false,true}) for (int tier=1;tier<=2;++tier) {
+            installCore(alt);
+            const int shift=alt?15:0;
+            const auto& station=recipeStations[4+tier];
+            placeRecipe(runeMakerStart,runeMakerStart.offset+shift,alt?std::array<unsigned char,5>{1,75,6,90,35}:std::array<unsigned char,5>{0,227,193,30,66});
+            placeRecipe(runeMakerAmount,runeMakerAmount.offset+shift,alt?std::array<unsigned char,5>{1,48,224,57,214}:std::array<unsigned char,5>{1,104,202,52,195});
+            const auto& back=station.back.front();
+            placeRecipe(back.action,back.action.offset+shift,{2,2,19,23,39});
+            var("MAKERUNE_MODE",tier,true);
+            const int item=67161+tier-1;
+            parser->ids["TEST_RUNE_RECIPE"]=item;
+            auto& recipe=parser->symbols["TEST_RUNE_RECIPE"];
+            recipe.type=zPAR_TYPE_INSTANCE;recipe.base=151000;
+            auto& table=parser->symbols[station.table];table={zPAR_TYPE_INT,station.tableSize,0,0,{}};
+            table.ints.assign(station.tableSize,0);table.ints[0]=item;
+            const int callback=151002,info=151003;
+            parser->ids["TEST_RUNE_CALLBACK"]=callback;parser->ids["TEST_RUNE_INFO"]=info;
+            const int addr=2794516+shift;
+            parser->symbols["TEST_RUNE_CALLBACK"]={zPAR_TYPE_FUNC,0,addr,zPAR_FLAG_CONST,{}};
+            auto& infoSymbol=parser->symbols["TEST_RUNE_INFO"];infoSymbol.type=zPAR_TYPE_INSTANCE;infoSymbol.base=151001;
+            auto* p=recipeCode.data()+addr;
+            const auto word=[p](int at,std::uint32_t x){for (int i=0;i<4;++i)p[at+i]=static_cast<unsigned char>(x>>(8*i));};
+            p[0]=64;word(1,item);p[5]=65;word(6,79767);p[10]=9;p[11]=61;word(12,runeMakerAmount.offset+shift);p[16]=60;
+            options[0].instance=info;options[0].pd.information=callback;options[0].pd.nr=station.first;options[0].pd.description=zSTRING("Rune");
+            options[1].instance=151004;options[1].pd.information=151005;options[1].pd.nr=back.order;options[1].pd.description=zSTRING("Back");
+            parser->ids[back.instance]=151004;parser->ids[back.action.symbol]=151005;
+            optionCount=2;nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;nativeManager.Info=nullptr;
+            CollectOptions(&nativeManager,nullptr);View().Select(0);Render();
+            assert(frame && frame->interactive && frame->archolosList==ArcholosList::Recipe);
+            p[1]^=1;checkNative();p[1]^=1;
+            Render();assert(frame && frame->interactive);
+            nativeManager.Mode=Manager::INFO_MGR_MODE_CHOICE;nativeManager.Info=&options[0];checkNative();
+            nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;nativeManager.Info=nullptr;
+            CollectOptions(&nativeManager,nullptr);Render();assert(frame && frame->interactive);
+            var("MAKERUNE_INSTANCE",item,true);checkNative();var("MAKERUNE_INSTANCE",-1,true);
+            var("MAKERUNE_MODE",0,true);options[0].pd.nr=0;options[1].pd.nr=0;
+            CollectOptions(&nativeManager,nullptr);Render();assert(frame && frame->interactive && frame->archolosList==ArcholosList::None);
+        }
+        var("MAKERUNE_INSTANCE",-1,true);
         optionCount=3;
 
         // Markus's native five visible trophy choices and his separate

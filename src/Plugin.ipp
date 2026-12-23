@@ -450,6 +450,15 @@ constexpr RecipeBack bowBack[]{
     {"PC_BOWMAKING_BACK", 999, {{"PC_BOWMAKING_BACK_INFO", 2864562, 12, 0x3028c3cau}, 0, 0}}
 };
 
+constexpr RecipeBack runeNormalBack[]{
+    {"PC_MAKERUNE_REGULAR_BACK",1,{{"PC_MAKERUNE_REGULAR_BACK_INFO",2794104,12,0x45222462u},0,0}}
+};
+constexpr RecipeBack runeUpgradeBack[]{
+    {"PC_MAKERUNE_TIER3_BACK",1,{{"PC_MAKERUNE_TIER3_BACK_INFO",2794358,12,0x45222462u},0,0}}
+};
+constexpr RecipeFingerprint runeMakerStart{{"MAKERUNE_S1",2793348,81,0x3e3d68a3u},0x75fc28feu,0};
+constexpr RecipeFingerprint runeMakerAmount{{"PC_MAKERUNE_AMOUNT1",2793452,89,0x3d546a93u},0xdc4eb2fbu,0};
+
 struct RecipeStation {
     const char *production, *category, *activeInfo, *activeRecipe, *table;
     // Scroll writing stores its live category in a const-flagged script int.
@@ -458,6 +467,7 @@ struct RecipeStation {
     int tableSize, first, end, firstCategory, lastCategory, cardMode;
     RecipeFingerprint amount;
     std::span<const RecipeBack> back;
+    bool directRune = false;
 };
 constexpr RecipeStation recipeStations[]{
     {"MOBSI_COOKING", "COOKINGMEALS_MODE", "COOKINGMEALS_INFO", "COOKINGMEALS_INSTANCE", "MEALRECIPEINSTANCE",
@@ -469,7 +479,11 @@ constexpr RecipeStation recipeStations[]{
     {"MOBSI_SMITHWEAPON", "SMITHWEAPON_MODE", "SMITHWEAPON_INFO", "SMITHWEAPON_INSTANCE", "WEAPONRECIPEINSTANCE",
         false, 106, 10000, 10100, 1, 3, 0, {{"PC_SMITHWEAPON_AMOUNTCHOICES", 2844965, 228, 0x81a33ec5u}, 0x85998719u, 0}, smithBack},
     {"MOBSI_BOWMAKING", "BOWMAKING_MODE", "BOWMAKING_INFO", "BOWMAKING_INSTANCE", "WEAPONRECIPEINSTANCE",
-        false, 106, 20000, 20200, 1, 3, 0, {{"PC_BOWMAKING_AMOUNTCHOICES", 2862378, 302, 0x0de57d22u}, 0xba9034d6u, 0}, bowBack}
+        false, 106, 20000, 20200, 1, 3, 0, {{"PC_BOWMAKING_AMOUNTCHOICES", 2862378, 302, 0x0de57d22u}, 0xba9034d6u, 0}, bowBack},
+    {"MOBSI_BUFFRUNE","MAKERUNE_MODE","MAKERUNE_INFO","MAKERUNE_INSTANCE","RUNECRAFTING",
+        true,30,10400,10429,1,1,1,runeMakerAmount,runeNormalBack,true},
+    {"MOBSI_BUFFRUNE","MAKERUNE_MODE","MAKERUNE_INFO","MAKERUNE_INSTANCE","RUNEUPGRADE",
+        true,22,10450,10471,2,2,1,runeMakerAmount,runeUpgradeBack,true}
 };
 
 bool ReadyToChoose(zCViewDialogChoice&);
@@ -546,6 +560,35 @@ bool StockRecipeInstance(const RecipeStation& station, int id) {
     return false;
 }
 
+// In the stock rune maker every regular/upgraded C_INFO is a direct one-item
+// transaction. Prove the exact 17-byte wrapper against the selected recipe
+// table entry and native amount-one function; do not generate or call it.
+bool VerifiedRuneBinding(const RecipeStation& station, const Binding& binding, unsigned variants) {
+    auto* table=parser->GetSymbol(zSTRING(station.table));
+    auto* action=parser->GetSymbol(binding.action);
+    auto* info=parser->GetSymbol(binding.instance);
+    auto* amount=parser->GetSymbol(zSTRING(runeMakerAmount.symbol));
+    const auto instanceId=parser->GetIndex(zSTRING("MAKERUNE_INSTANCE"));
+    if (!table || table->type!=zPAR_TYPE_INT || table->ele!=station.tableSize
+        || table->HasFlag(zPAR_FLAG_CONST) || table->HasFlag(zPAR_FLAG_CLASSVAR)
+        || !action || action->type!=zPAR_TYPE_FUNC || !action->HasFlag(zPAR_FLAG_CONST)
+        || action->HasFlag(zPAR_FLAG_CLASSVAR) || action->ele!=0 || !info
+        || info->type!=zPAR_TYPE_INSTANCE || parser->GetIndex(zSTRING("C_INFO"))<0 || parser->GetBaseClass(info)!=parser->GetIndex(zSTRING("C_INFO"))
+        || !amount || instanceId<0 || !MatchRecipeScript(runeMakerAmount,variants)) return false;
+    int recipe=-1, start=-1, amountStart=-1;
+    table->GetValue(recipe,binding.order-station.first);
+    action->GetStackPos(start,0); amount->GetStackPos(amountStart,0);
+    if (!StockRecipeInstance(station,recipe) || start<0 || amountStart<0
+        || !parser->stack.stack || parser->stack.stacksize<17 || start>parser->stack.stacksize-17) return false;
+    const auto* b=reinterpret_cast<const unsigned char*>(parser->stack.stack+start);
+    const auto word=[b](int at) {
+        return std::uint32_t(b[at]) | (std::uint32_t(b[at+1])<<8) | (std::uint32_t(b[at+2])<<16) | (std::uint32_t(b[at+3])<<24);
+    };
+    return b[0]==64 && word(1)==static_cast<std::uint32_t>(recipe)
+        && b[5]==65 && word(6)==static_cast<std::uint32_t>(instanceId)
+        && b[10]==9 && b[11]==61 && word(12)==static_cast<std::uint32_t>(amountStart) && b[16]==60;
+}
+
 enum class RecipeCapture { Missing, Complete, Conflict };
 
 RecipeCapture InspectRecipeBindings(const RecipeStation& station, const zCViewDialogChoice& view, bool settings,
@@ -558,6 +601,7 @@ RecipeCapture InspectRecipeBindings(const RecipeStation& station, const zCViewDi
             || binding.text != view.ListTextLines[binding.row]->Text.ToChar()) continue;
         ++rows;
         if (binding.order >= station.first && binding.order < station.end) {
+            if (station.directRune && !VerifiedRuneBinding(station,binding,variants)) return RecipeCapture::Conflict;
             ++recipes;
             continue;
         }
@@ -583,6 +627,12 @@ bool MatchesArcholosRecipe(const RecipeStation& station, int production, int cat
     for (const auto& script : recipeScripts) {
         variants = MatchRecipeScript(script, variants);
         if (!variants) return result(RecipeReason::Fingerprint);
+    }
+    if (station.directRune) {
+        variants=MatchRecipeScript(runeMakerStart,variants);
+        variants=MatchRecipeScript(runeMakerAmount,variants);
+        if (!variants || manager->Mode!=Manager::INFO_MGR_MODE_INFO
+            || ScriptInt("MAKERUNE_INSTANCE",true)!=-1) return result(RecipeReason::Fingerprint);
     }
     if (settings) {
         variants = MatchRecipeScript(cookingPrefsEntry, variants);
@@ -676,6 +726,11 @@ constexpr PrayerEntry beliarPrayers[]{
 };
 constexpr PrayerEntry adanosPrayers[]{
     {"PC_PRAY_ADANOS_PRAY", 2, {adanosPrayer, 0x7c893b87u}, true},
+    {"PC_PRAY_ADANOS_MANAPERLEVEL",300,{{"PC_PRAY_ADANOS_MANAPERLEVEL_INFO",2830961,246,0x7509320eu},0x7271d58du}},
+    {"PC_PRAY_ADANOS_HPPERLEVEL",301,{{"PC_PRAY_ADANOS_MANAPERLEVEL_INFO",2830961,246,0x7509320eu},0x7271d58du}},
+    {"PC_PRAY_ADANOS_PEACEKEEPER",800,{{"PC_PRAY_ADANOS_PEACEKEEPER_INFO",2826935,3803,0x4e603e1bu},0xc99306a3u}},
+    {"PC_PRAY_ADANOS_MG102_SECRET",1,{{"PC_PRAY_ADANOS_MG102_SECRET_INFO",2823296,103,0xef3b0a65u},0}},
+    {"PC_PRAY_ADANOS_MG104_VOW",1,{{"PC_PRAY_ADANOS_MG104_VOW_INFO",2831466,136,0x521c2a79u},0x3e6f6ce1u}},
     prayerVision,
     {"PC_PRAY_ADANOS_END", 999, {{"PC_PRAY_ADANOS_END_INFO", 2823071, 68, 0x21888160u}, 0}}
 };
@@ -690,9 +745,80 @@ constexpr PrayerStation prayerStations[]{
     {"MOBSI_PRAY_ADANOS", {{"PRAY_ADANOS_S1", 2822878, 103, 0xbfe1900cu}, 0x2cb0c565u}, adanosPrayers}
 };
 
+constexpr PrayerScript adanosPrayerChoices[]{
+    {{"PC_PRAY_ADANOS_PRAY_BACK",2824306,11,0xa03edb9au},0},
+    {{"PC_PRAY_ADANOS_PRAY_NOPAY",2824873,114,0x66609068u},0x3f966e27u},
+    {{"PC_PRAY_ADANOS_PRAY_SMALLPAY",2824987,614,0xf9c14a2eu},0x163df231u},
+    {{"PC_PRAY_ADANOS_PRAY_MEDIUMPAY",2825601,614,0x10fffb1bu},0xee6d6cf2u},
+    {{"PC_PRAY_ADANOS_PRAY_BIGPAY",2826215,614,0xc96cb338u},0xa131500eu}
+};
+constexpr PrayerScript adanosVisionChoices[]{
+    {{"PC_PRAY_SUMMONSTATS_CHECK_BACK",2803763,11,0x595792cbu},0},
+    {{"PC_PRAY_SUMMONSTATS_CHECK_WOLF",2803774,639,0xb110d75eu},0x86b78ae1u},
+    {{"PC_PRAY_SUMMONSTATS_CHECK_WOLF_TIER2",2804413,639,0xce59cd70u},0x26f72b9bu},
+    {{"PC_PRAY_SUMMONSTATS_CHECK_SNAPPER",2805052,639,0x76d2d8ffu},0x1840cb64u},
+    {{"PC_PRAY_SUMMONSTATS_CHECK_SNAPPER_TIER2",2805691,639,0x8e2dd089u},0xaca51846u},
+    {{"PC_PRAY_SUMMONSTATS_CHECK_BEAR",2806330,639,0xa05fdd9bu},0x47c27f70u},
+    {{"PC_PRAY_SUMMONSTATS_CHECK_BEAR_TIER2",2806969,639,0x4716b524u},0xfe26e4bfu},
+    {{"PC_PRAY_SUMMONSTATS_CHECK_GOLEM",2807608,639,0xe56ee162u},0x96c3f4e5u},
+    {{"PC_PRAY_SUMMONSTATS_CHECK_GOLEM_TIER2",2808247,639,0x94660a3eu},0x6a0cbdc1u},
+    {{"PC_PRAY_SUMMONSTATS_CHECK_ICEGOLEM",2808886,639,0x60ec7bf9u},0xa81c9696u},
+    {{"PC_PRAY_SUMMONSTATS_CHECK_DEMON",2809525,639,0x7e74661au},0xd41a501du},
+    {{"PC_PRAY_SUMMONSTATS_CHECK_SKELETON",2810164,639,0x7087a8b9u},0xb7b7c356u},
+    {{"PC_PRAY_SUMMONSTATS_CHECK_GOBBO",2810803,639,0xd8abad0fu},0x5c7f4514u},
+    {{"PC_PRAY_SUMMONSTATS_CHECK_SWAMPDRONE",2811442,639,0x33f3801au},0x89996a1du}
+};
+struct AdanosGuard {
+    const Manager* owner;
+    const oCWorld* world;
+    const oCNpc* hero;
+    const oCMobInter* mob;
+    bool verifiedRoot=false;
+};
+std::optional<AdanosGuard> adanosGuard;
+bool AdanosContext() {
+    if (!ogame || !player || !manager || manager->Player!=player || manager->Npc!=player || !player->GetInteractMob()) {
+        adanosGuard.reset(); return false;
+    }
+    const auto production=ScriptInt("PLAYER_MOBSI_PRODUCTION",false);
+    const auto adanos=ScriptInt("MOBSI_PRAY_ADANOS",true);
+    if (!production || !adanos || *adanos<=0 || (*production!=0 && *production!=*adanos)) {
+        adanosGuard.reset();return false;
+    }
+    if (adanosGuard && (adanosGuard->owner!=manager || adanosGuard->world!=ogame->GetGameWorld()
+        || adanosGuard->hero!=player || adanosGuard->mob!=player->GetInteractMob())) adanosGuard.reset();
+    if (*production==*adanos && !adanosGuard)
+        adanosGuard=AdanosGuard{manager,ogame->GetGameWorld(),player,player->GetInteractMob(),false};
+    return adanosGuard.has_value();
+}
+bool VerifiedAdanosChoices(const oCInfo& info,const zCViewDialogChoice& view,bool alternate) {
+    const bool prayer=ScriptInstance(info.instance,"PC_PRAY_ADANOS_PRAY");
+    const auto callbacks=prayer?std::span<const PrayerScript>(adanosPrayerChoices):std::span<const PrayerScript>(adanosVisionChoices);
+    if (view.Choices<=0 || view.Choices>static_cast<int>(callbacks.size())) return false;
+    auto* node=info.listChoices.GetNextInList();
+    unsigned seen=0;
+    for (int i=0;i<view.Choices;++i) {
+        const auto* choice=node?node->GetData():nullptr;
+        if (!choice || std::string_view(choice->Text.ToChar())!=view.ListTextLines[i]->Text.ToChar()) return false;
+        std::size_t k=0;
+        for (;k<callbacks.size();++k) if (ScriptInstance(choice->Function,callbacks[k].original.symbol)) break;
+        if (k==callbacks.size() || (seen&(1u<<k)) || !MatchesPrayerScript(callbacks[k],alternate)) return false;
+        seen|=1u<<k;node=node->GetNextInList();
+    }
+    // Back exists in both builders; the prayer also always has the free action.
+    return !node && (seen&1u) && (!prayer || (seen&2u));
+}
+
 bool MatchesArcholosPrayer(int production) {
     auto* view = manager->DlgChoice;
-    if (collector || !RecipeListShape(view) || ScriptInt("CRAFTINGVIEW_ISOPEN", true) != 0) return false;
+    const bool adanos=AdanosContext();
+    if (adanos && (!view || !ReadyToChoose(*view))) return false;
+    if (adanos && manager->Mode==Manager::INFO_MGR_MODE_INFO) adanosGuard->verifiedRoot=false;
+    if (collector || !RecipeListShape(view) || ScriptInt("CRAFTINGVIEW_ISOPEN", true) != 0) {
+        if (adanos && manager->Mode==Manager::INFO_MGR_MODE_INFO && !collector) adanosGuard->verifiedRoot=false;
+        return false;
+    }
+    if (ScriptInt("MAKERUNE_INSTANCE",true).value_or(-1)!=-1) return false;
     for (const char* instance : {"POTIONALCHEMY_INSTANCE", "SCROLL_WRITING_INSTANCE",
            "COOKINGMEALS_INSTANCE", "BOWMAKING_INSTANCE", "SMITHWEAPON_INSTANCE"}) {
         if (ScriptInt(instance, true) != -1) return false;
@@ -711,16 +837,19 @@ bool MatchesArcholosPrayer(int production) {
         };
         if (manager->Mode == Manager::INFO_MGR_MODE_CHOICE) {
             const auto* info = manager->Info;
-            return info && find(info->instance, info->pd.information, info->pd.nr, true);
+            if (!info || !find(info->instance,info->pd.information,info->pd.nr,true)) return false;
+            return !adanos || (adanosGuard->verifiedRoot && VerifiedAdanosChoices(*info,*view,alternate));
         }
         // Mode 6 also handles real robe previews. Prove every row through the
         // engine's current C_INFO capture, not through its translated label.
         // Any armor, vow, quest or third-party row leaves the entire list native.
-        return manager->Mode == Manager::INFO_MGR_MODE_INFO && HasVerifiedInfoBindings(view)
+        const bool verified=manager->Mode == Manager::INFO_MGR_MODE_INFO && HasVerifiedInfoBindings(view)
             && std::any_of(bindings.begin(), bindings.end(), [](const Binding& b) { return b.order == 999; })
             && std::all_of(bindings.begin(), bindings.end(), [&](const Binding& b) {
                 return find(b.instance, b.action, b.order, false);
             });
+        if (adanos) adanosGuard->verifiedRoot=verified;
+        return verified;
     }
     return false;
 }
@@ -833,14 +962,6 @@ ArcholosList ArcholosListOverlay() {
         recipeProof.reset();
         return ArcholosList::None;
     }
-    if (*mode == 6 && manager->Mode == Manager::INFO_MGR_MODE_CHOICE && manager->Info
-        && ScriptInt("MOBSI_PRAY_ADANOS", true) == production
-        && ScriptInstance(manager->Info->instance, "PC_PRAY_ADANOS_PRAY")
-        && ScriptInstance(manager->Info->pd.information, adanosPrayer.symbol)
-        && ScriptInt("CRAFTINGVIEW_ISOPEN", true) == 0 && MatchesScript(adanosPrayer)) {
-        recipeProof.reset();
-        return ArcholosList::Prayer;
-    }
     if (*mode == 6 && MatchesArcholosPrayer(*production)) {
         recipeProof.reset();
         return ArcholosList::Prayer;
@@ -857,7 +978,8 @@ ArcholosList ArcholosListOverlay() {
         if (settings || (*mode == 0 && *category >= station.firstCategory && *category <= station.lastCategory))
             return MatchesArcholosRecipe(station, *production, *category, *mode, settings)
                 ? ArcholosList::Recipe : ArcholosList::None;
-        break;
+        // Multiple categories of the same production can have distinct native tables.
+        continue;
     }
     recipeProof.reset();
     return ArcholosList::None;
@@ -931,6 +1053,12 @@ bool ArcholosPreviewOwnsList() {
         const bool cooking = ScriptInt("MOBSI_COOKING", true) == production;
         const bool alchemy = ScriptInt("MOBSI_POTIONALCHEMY", true) == production;
         if (*mode == 0) {
+            if (ScriptInt("MOBSI_BUFFRUNE",true)==production) {
+                // A verified category menu can remain ordinary; an unverified
+                // actual crafting/upgrade list stays native.
+                return ScriptInt("MAKERUNE_MODE",true)!=0 || manager->Mode!=Manager::INFO_MGR_MODE_INFO
+                    || ArcholosCraftingInfosNeedNative();
+            }
             if (!(cooking || alchemy || ScriptInt("MOBSI_SMITHWEAPON", true) == production
                 || ScriptInt("MOBSI_BOWMAKING", true) == production
                 || ScriptInt("MOBSI_SCROLL_WRITING", true) == production)) return false;
@@ -997,12 +1125,16 @@ bool GameOwnsDialogue() {
     if (finalShutdown || loadDepth || !player || !HasArcholosDialogueScripts()) return false;
     // The scenario may redirect ambient messages to the ordinary conversation view.
     if (ArcholosScene()) return true;
-    if (!ActiveChoiceSession()) return false;
+    // The altar sets dialog mode 6 after AI_PROCESSINFOS; protect the whole
+    // self-dialogue from premature pointer capture and native prayer animation.
+    const bool adanos=AdanosContext();
+    if (!ActiveChoiceSession() && !adanos) return false;
 
     // The native handler uses the real click/confirm to enter text mode and
     // consumes the keyboard while typing. Do not send a simulated Enter there.
     if (ScriptInt("INFOMANAGERANSWERPOSSIBLE", false).value_or(0)
         || ScriptInt("INFOMANAGERANSWERMODE", false).value_or(0)) return true;
+    if (adanos) return ArcholosListOverlay()!=ArcholosList::Prayer;
 
     if (ArcholosListOverlay() != ArcholosList::None) return false;
 
@@ -2097,6 +2229,7 @@ void __fastcall StartInfoSession(Manager* self, oCNpc* npc) {
     manager = self;
     // SetNpc ignores calls during an active conversation, including repeated calls for the same NPC.
     if (self->IsDone) {
+        adanosGuard.reset();
         miningRun.reset();
         bindings.clear();
         boundView = nullptr;
@@ -2520,6 +2653,7 @@ std::optional<DialogueEscapeTarget> CurrentDialogueEscapeTarget() {
     if (!DialogEnvironmentAvailable() || !manager || manager->Player != player
         || !manager->Npc || manager->IsDone
         || (!StandardChoiceMode() && !ActiveNpcSpeechSession())) return std::nullopt;
+    if (AdanosContext() && GameOwnsDialogue()) return std::nullopt;
     const auto* view = manager->DlgChoice;
     if (view && view == manager->DlgStatus) return std::nullopt;
     const bool visibleChoices = StandardChoiceMode() && view && view->ViewParent
@@ -2697,7 +2831,8 @@ void ClickChoice(zCViewDialogChoice& choice, Point point) {
     if (!selected) return;
     if (frame->panel.close.Contains(point)
         && ExitIndex(frame->choices, manager->IndexBye, ExitDescriptor()) != *selected) return;
-    const int confirm = frame->archolosList == ArcholosList::None ? KEY_RETURN : MOUSE_BUTTONLEFT;
+    const bool adanosPrayerClick=frame->archolosList==ArcholosList::Prayer && AdanosContext();
+    const int confirm = frame->archolosList == ArcholosList::None || adanosPrayerClick ? KEY_RETURN : MOUSE_BUTTONLEFT;
     SubmitChoice(choice, *selected, confirm);
 }
 
@@ -2775,6 +2910,7 @@ void __cdecl PollChoice() {
 }
 
 void ResetSession() {
+    adanosGuard.reset();
     ReleaseRecipeLayout(false);
     recipeProof.reset();
     pendingDialogueEscapes.clear();
