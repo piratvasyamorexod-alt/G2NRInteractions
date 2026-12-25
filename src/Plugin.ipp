@@ -194,6 +194,7 @@ void ReleaseRecipeLayout(bool requestRefresh);
 
 struct Binding { int row, instance, action, order; std::string text; };
 std::vector<Binding> bindings;
+std::vector<Binding> robeCandidates; // current CollectInfos invocation only
 const zCViewDialogChoice* boundView = nullptr;
 unsigned long boundInfoGeneration = 0;
 Manager* collector = nullptr;
@@ -1115,16 +1116,59 @@ constexpr const char* mageRobeInfos[]{
     "PC_ITAR_MAGE_CIRCLE4","PC_ITAR_MAGE_INNOS_CIRCLE4","PC_ITAR_MAGE_ADANOS_CIRCLE4","PC_ITAR_MAGE_BELIAR_CIRCLE4"
 };
 
-bool MageRobeContext() {
-    return player && parser && ActiveChoiceSession() && manager->Npc!=player
-        && !player->GetInteractMob() && ScriptInstance(manager->Npc->GetInstance(),"KDW_210_WULSTAN")
+bool MageRobeOwner(const Manager* owner) {
+    return player && parser && owner && owner->Player==player && owner->Npc && owner->Npc!=player
+        && !player->GetInteractMob() && ScriptInstance(owner->Npc->GetInstance(),"KDW_210_WULSTAN")
         && ScriptInt("WULSTAN_UPGRADEMODE",false)==1;
+}
+bool MageRobeContext() {
+    return ActiveChoiceSession() && MageRobeOwner(manager);
+}
+
+// NPC CollectInfos may enumerate before drawing or retrieve text on a separate
+// pass. Keep snapshots of the real returned C_INFO, not guessed callback IDs.
+// Reconcile only an unambiguous exact native row in this same collection.
+void RememberRobeCandidate(const oCInfo* info, const zSTRING& text) {
+    if (!info || !MageRobeOwner(collector) || text.Length()<=0 || text.Length()>1024) return;
+    if (robeCandidates.size()>=96) return;
+    const Binding candidate{-1,info->instance,info->pd.information,info->pd.nr,text.ToChar()};
+    const auto same=[&](const Binding& b) {
+        return b.instance==candidate.instance && b.action==candidate.action
+            && b.order==candidate.order && b.text==candidate.text;
+    };
+    if (std::none_of(robeCandidates.begin(),robeCandidates.end(),same))
+        robeCandidates.push_back(candidate);
+}
+void ReconcileRobeBindings(Manager* owner) {
+    if (!MageRobeOwner(owner) || !owner->DlgChoice) return;
+    auto& view=*owner->DlgChoice;
+    if (view.Choices<=0 || view.Choices>96 || view.ListTextLines.GetNumInList()!=view.Choices) return;
+    std::vector<Binding> recovered;
+    for (int i=0;i<view.Choices;++i) {
+        const auto* line=view.ListTextLines[i];
+        if (!line || line->Text.Length()<=0 || line->Text.Length()>1024) {bindings.clear();return;}
+        const auto text=std::string_view(line->Text.ToChar());
+        const Binding* found=nullptr;
+        for (const auto& candidate:robeCandidates) {
+            if (candidate.text!=text) continue;
+            if (found) {bindings.clear();return;} // identical label, different native identity
+            found=&candidate;
+        }
+        if (!found) {bindings.clear();return;}
+        for (const auto& b:bindings) if (b.row==i &&
+            (b.instance!=found->instance || b.action!=found->action || b.order!=found->order)) {bindings.clear();return;}
+        auto pair=*found;pair.row=i;
+        recovered.push_back(std::move(pair));
+    }
+    bindings=std::move(recovered);
 }
 
 bool MatchesMageRobeRecipes() {
-    if (!MageRobeContext() || manager->Mode!=Manager::INFO_MGR_MODE_INFO
-        || (ScriptInt("ARMORUPGRADE_WULSTAN_INSTANCE",true)!=0 && ScriptInt("ARMORUPGRADE_WULSTAN_INSTANCE",true)!=-1)
-        || !RecipeListShape(manager->DlgChoice) || !HasVerifiedInfoBindings(manager->DlgChoice)) return false;
+    if (!MageRobeContext() || manager->Mode!=Manager::INFO_MGR_MODE_INFO) return false;
+    const auto recipeState=ScriptInt("ARMORUPGRADE_WULSTAN_INSTANCE",true);
+    if (recipeState!=0 && recipeState!=-1) {ReportRecipe(RecipeReason::Amount,-1,1,0);return false;}
+    if (!RecipeListShape(manager->DlgChoice)) {ReportRecipe(RecipeReason::Shape,-1,1,0);return false;}
+    if (!HasVerifiedInfoBindings(manager->DlgChoice)) {ReportRecipe(RecipeReason::ConflictingRows,-1,1,0);return false;}
     unsigned variants=recipeEither;
     for (const auto& script:recipeScripts) variants=MatchRecipeScript(script,variants);
     variants=MatchRecipeScript(mageRobeAmount,variants);
@@ -2238,11 +2282,14 @@ void __fastcall CollectOptions(Manager* self, void* edx) {
     collector = self;
     pendingInfo = nullptr;
     bindings.clear();
+    robeCandidates.clear();
     SuspendChoiceInput();
     ++choiceGeneration;
     if (!handoff.OwnsUI()) TraceChoice("collect-infos", self);
     CollectHook(self, edx);
     if (finalShutdown) return;
+    ReconcileRobeBindings(self);
+    robeCandidates.clear();
     boundView = self->DlgChoice;
     boundInfoGeneration = ++choiceGeneration;
     pendingInfo = nullptr;
@@ -2254,7 +2301,10 @@ auto ReadOptionHook = Union::CreateHook(SIGNATURE_OF(&oCInfoManager::GetInfoUnim
                                        &ReadOption, Union::HookType::Hook_Detours);
 oCInfo* __fastcall ReadOption(oCInfoManager* self, void* edx, oCNpc* npc, oCNpc* hero, int index) {
     auto* info = ReadOptionHook(self, edx, npc, hero, index);
-    if (collector && npc == collector->Npc && hero == collector->Player) pendingInfo = info;
+    if (collector && npc == collector->Npc && hero == collector->Player) {
+        pendingInfo = info;
+        if (info) RememberRobeCandidate(info,info->pd.description);
+    }
     return info;
 }
 
@@ -2262,7 +2312,10 @@ zSTRING& __fastcall ReadOptionText(oCInfo*, void*);
 auto OptionTextHook = Union::CreateHook(SIGNATURE_OF(&oCInfo::GetText), &ReadOptionText, Union::HookType::Hook_Detours);
 zSTRING& __fastcall ReadOptionText(oCInfo* info, void* edx) {
     auto& text = OptionTextHook(info, edx);
-    if (collector && collector->Npc == collector->Player) pendingInfo = info;
+    if (collector && (collector->Npc == collector->Player || MageRobeOwner(collector))) {
+        pendingInfo = info;
+        RememberRobeCandidate(info,text);
+    }
     return text;
 }
 
@@ -3163,6 +3216,7 @@ void ResetSession() {
     boundView = nullptr;
     collector = nullptr;
     pendingInfo = nullptr;
+    robeCandidates.clear();
     ResetHandoff();
     ReleaseView();
 }

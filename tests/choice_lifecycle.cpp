@@ -578,6 +578,7 @@ int main(int argc, char** argv) {
         if (drawNativeList) DrawChoice(&View(),nullptr);
     };
     ReadOptionHook.ptr=[](oCInfoManager*,void*,oCNpc*,oCNpc*,int i){return &options[i];};
+    OptionTextHook.ptr=[](oCInfo* info,void*)->zSTRING& {return info->pd.description;};
     AddOptionHook.ptr=[](zCViewDialogChoice* view,zSTRING& text,int i){
         lines[i].Text=text;
         view->ListTextLines.push_back(&lines[i]);
@@ -2533,6 +2534,33 @@ int main(int argc, char** argv) {
                 npc.instance=92783;assert(!MageRobeContext() && ArcholosListOverlay()==ArcholosList::None);
                 npc.instance=92782;
                 if (i==0) {
+                    const auto oldCollect=CollectHook.ptr;
+                    // Engine first enumerates the infos, then builds the rows.
+                    // Neither the last pending pointer nor translated text alone
+                    // is a reliable identity. Recover from the collected infos.
+                    CollectHook.ptr=[](Manager* m,void*) {
+                        View().ListTextLines.clear();View().Choices=0;
+                        for(int j=0;j<optionCount;++j) ReadOption(&infoManager,nullptr,m->Npc,m->Player,j);
+                        for(int j=0;j<optionCount;++j) AddOption(&View(),options[j].pd.description,j);
+                    };
+                    CollectOptions(&nativeManager,nullptr);
+                    assert(HasVerifiedInfoBindings(&View()) && MatchesMageRobeRecipes());
+                    // Alternate native path fetches the actual C_INFO texts but
+                    // does not go through GetInfoUnimportant for each row.
+                    CollectHook.ptr=[](Manager*,void*) {
+                        View().ListTextLines.clear();View().Choices=0;
+                        for(int j=0;j<optionCount;++j) AddOption(&View(),ReadOptionText(&options[j],nullptr),j);
+                    };
+                    CollectOptions(&nativeManager,nullptr);
+                    assert(HasVerifiedInfoBindings(&View()) && MatchesMageRobeRecipes());
+                    // Reject ambiguity and unfamiliar records.
+                    options[1].pd.description=zSTRING("Upgrade robe");
+                    CollectOptions(&nativeManager,nullptr);
+                    assert(!MatchesMageRobeRecipes() && GameOwnsDialogue());
+                    options[1].pd.description=zSTRING("Back");
+                    CollectOptions(&nativeManager,nullptr);
+                    assert(MatchesMageRobeRecipes());
+                    CollectHook.ptr=oldCollect;
                     cursor={0,0};View().Select(1);Render();
                     assert(frame && frame->interactive && frame->archolosList==ArcholosList::Recipe);
                     const int prior=nativeHandlers;const auto hover=frame->panel.Row(0);
