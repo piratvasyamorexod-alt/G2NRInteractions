@@ -97,3 +97,5 @@ Rune making and upgrades now use the verified native recipe tables, preserving o
 Verified Adanos robe blessings and the mana/health toggle use the native mode-2 card above our expanded list; the native item and transaction remain unchanged. Other/unknown card types stay native.
 
 Verified alchemy recipe categories now recognize all native Back routes and poison navigation. Both stock script profiles verify the potion table and direct/quantity callbacks; the engine retains recipes, ingredients, amount calculations and transactions. Unknown quest menus and unsupported categories stay native.
+
+Verified mage robe upgrade INFO lists now retain the native ARMORUPGRADE ingredient preview in the same stacked layout. Hover selects only the native row; the original upgrade callback remains the sole transaction. Unsupported script variants or unverified rows stay native.

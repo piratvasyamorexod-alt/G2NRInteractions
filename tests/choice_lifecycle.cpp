@@ -2487,6 +2487,67 @@ int main(int argc, char** argv) {
         var("POTIONALCHEMYMODE",0);var("POTIONALCHEMY_INFO",-1,true);
         optionCount=3;
 
+        // Teacher robe upgrades are real NPC INFO rows, not MOBSI rows.
+        // Validate every school/circle's exact table index and native callback.
+        {
+            auto* oldNpc=nativeManager.Npc;auto* oldMob=hero.mob;int oldId=npc.instance;
+            nativeManager.Npc=&npc;hero.mob=nullptr;
+            npc.instance=92782;parser->ids["KDW_210_WULSTAN"]=92782;
+            nativeManager.Info=nullptr;nativeManager.Mode=Manager::INFO_MGR_MODE_INFO;
+            var("WULSTAN_UPGRADEMODE",1);var("ARMORUPGRADE_WULSTAN_INSTANCE",0,true);
+            var("CRAFTINGVIEW_ISOPEN",0,true);var("CRAFTINGVIEW_DIALOGMODE",0);
+            parser->ids["ARMORUPGRADE_WULSTAN_INSTANCE"]=124913;
+            parser->ids["DIA_WULSTAN_UPGRADE_END"]=124919;
+            parser->ids[mageRobeBack.symbol]=124921;
+            installCore(false);
+            fingerprint(mageRobeAmount,{5,110,161,86,166});
+            fingerprint(mageRobeBack,{2,252,196,135,243});
+            auto& table=parser->symbols["ARMORUPGRADE"];table={zPAR_TYPE_INT,124,0,0,{}};
+            table.ints.assign(124,0);
+            for (int i=0;i<12;++i) {
+                const std::string info=mageRobeInfos[i],recipe="RECIPE_"+info.substr(3),callback=info+"_INFO";
+                const int item=63298+i,ci=124922+3*i,act=ci+2,addr=8188375+177*i;
+                parser->ids[recipe]=item;parser->symbols[recipe].type=zPAR_TYPE_INSTANCE;
+                parser->symbols[recipe].base=151000;
+                parser->ids[info]=ci;parser->symbols[info].type=zPAR_TYPE_INSTANCE;
+                parser->symbols[info].base=151001;
+                parser->ids[callback]=act;parser->symbols[callback]={zPAR_TYPE_FUNC,0,addr,zPAR_FLAG_CONST,{}};
+                table.ints[112+i]=item;
+                auto* b=recipeCode.data()+addr;
+                const auto word=[b](int at,std::uint32_t x){for (int j=0;j<4;++j)b[at+j]=static_cast<unsigned char>(x>>(8*j));};
+                b[0]=64;word(1,item);b[5]=65;word(6,124913);b[10]=9;b[11]=61;word(12,mageRobeAmount.offset);b[16]=60;
+                options[0].instance=ci;options[0].pd.information=act;options[0].pd.nr=10612+i;
+                options[0].pd.description=zSTRING("Upgrade robe");
+                options[1].instance=124919;options[1].pd.information=124921;options[1].pd.nr=1999;
+                options[1].pd.description=zSTRING("Back");optionCount=2;
+                CollectOptions(&nativeManager,nullptr);
+                assert(MageRobeContext() && MatchesMageRobeRecipes() && ArcholosListOverlay()==ArcholosList::Recipe);
+                assert(!GameOwnsDialogue());
+                table.ints[112+i]=0;assert(!MatchesMageRobeRecipes() && GameOwnsDialogue());table.ints[112+i]=item;
+                b[1]^=1;assert(!MatchesMageRobeRecipes() && GameOwnsDialogue());b[1]^=1;
+                ++choiceGeneration;assert(!MatchesMageRobeRecipes() && GameOwnsDialogue());
+                CollectOptions(&nativeManager,nullptr);
+                var("ARMORUPGRADE_WULSTAN_INSTANCE",-1,true);assert(MatchesMageRobeRecipes());
+                var("ARMORUPGRADE_WULSTAN_INSTANCE",item,true);assert(!MatchesMageRobeRecipes());
+                var("ARMORUPGRADE_WULSTAN_INSTANCE",0,true);
+                npc.instance=92783;assert(!MageRobeContext() && ArcholosListOverlay()==ArcholosList::None);
+                npc.instance=92782;
+                if (i==0) {
+                    cursor={0,0};View().Select(1);Render();
+                    assert(frame && frame->interactive && frame->archolosList==ArcholosList::Recipe);
+                    const int prior=nativeHandlers;const auto hover=frame->panel.Row(0);
+                    cursor={hover.x+3,hover.y+1};PollChoice();
+                    assert(View().ChoiceSelected==0 && nativeHandlers==prior);
+                    Render();ClickAt(frame->panel.Row(0));
+                    assert(nativeHandlers==prior+1 && View().confirmedKey==MOUSE_BUTTONLEFT);
+                    View().IsDone=0;ResetHandoff();
+                }
+            }
+            var("WULSTAN_UPGRADEMODE",0);var("ARMORUPGRADE_WULSTAN_INSTANCE",-1,true);
+            assert(!MageRobeContext());
+            nativeManager.Npc=oldNpc;hero.mob=oldMob;npc.instance=oldId;optionCount=3;
+            ResetHandoff();
+        }
         // Markus's native five visible trophy choices and his separate
         // quantity screen (the renderer must never execute a transaction).
         struct TrophyFixture { const char* symbol; std::array<unsigned char,5> stock, alternate; };

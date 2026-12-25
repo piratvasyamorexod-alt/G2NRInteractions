@@ -1104,6 +1104,77 @@ bool MatchesArcholosMarkusTrophies() {
     return !node && (seen & back);
 }
 
+// The teacher uses the stock ARMORUPGRADE table (C_INFO.nr 10612..10623).
+// Unlike mobility crafting, this is a real NPC INFO list, and each recipe
+// is a direct one-item transaction. Keep the engine's live recipe card.
+constexpr RecipeFingerprint mageRobeAmount{{"DIA_WULSTAN_UPGRADE_AMOUNT1",8187823,268,0xf1ceb283u},0,0};
+constexpr RecipeFingerprint mageRobeBack{{"DIA_WULSTAN_UPGRADE_END_INFO",8188181,34,0xfd71e751u},0,0};
+constexpr const char* mageRobeInfos[]{
+    "PC_ITAR_MAGE_CIRCLE2","PC_ITAR_MAGE_INNOS_CIRCLE2","PC_ITAR_MAGE_ADANOS_CIRCLE2","PC_ITAR_MAGE_BELIAR_CIRCLE2",
+    "PC_ITAR_MAGE_CIRCLE3","PC_ITAR_MAGE_INNOS_CIRCLE3","PC_ITAR_MAGE_ADANOS_CIRCLE3","PC_ITAR_MAGE_BELIAR_CIRCLE3",
+    "PC_ITAR_MAGE_CIRCLE4","PC_ITAR_MAGE_INNOS_CIRCLE4","PC_ITAR_MAGE_ADANOS_CIRCLE4","PC_ITAR_MAGE_BELIAR_CIRCLE4"
+};
+
+bool MageRobeContext() {
+    return player && parser && ActiveChoiceSession() && manager->Npc!=player
+        && !player->GetInteractMob() && ScriptInstance(manager->Npc->GetInstance(),"KDW_210_WULSTAN")
+        && ScriptInt("WULSTAN_UPGRADEMODE",false)==1;
+}
+
+bool MatchesMageRobeRecipes() {
+    if (!MageRobeContext() || manager->Mode!=Manager::INFO_MGR_MODE_INFO
+        || (ScriptInt("ARMORUPGRADE_WULSTAN_INSTANCE",true)!=0 && ScriptInt("ARMORUPGRADE_WULSTAN_INSTANCE",true)!=-1)
+        || !RecipeListShape(manager->DlgChoice) || !HasVerifiedInfoBindings(manager->DlgChoice)) return false;
+    unsigned variants=recipeEither;
+    for (const auto& script:recipeScripts) variants=MatchRecipeScript(script,variants);
+    variants=MatchRecipeScript(mageRobeAmount,variants);
+    variants=MatchRecipeScript(mageRobeBack,variants);
+    if (!variants) return false;
+    auto* table=parser->GetSymbol(zSTRING("ARMORUPGRADE"));
+    auto* amount=parser->GetSymbol(zSTRING(mageRobeAmount.symbol));
+    const int recipeClass=parser->GetIndex(zSTRING("C_RECIPE"));
+    const int infoClass=parser->GetIndex(zSTRING("C_INFO"));
+    const int instanceVar=parser->GetIndex(zSTRING("ARMORUPGRADE_WULSTAN_INSTANCE"));
+    if (!table || table->type!=zPAR_TYPE_INT || table->ele!=124 || table->HasFlag(zPAR_FLAG_CONST)
+        || table->HasFlag(zPAR_FLAG_CLASSVAR) || !amount || recipeClass<0 || infoClass<0 || instanceVar<0) return false;
+    int amountStart=-1;amount->GetStackPos(amountStart,0);
+    if (amountStart<0 || !parser->stack.stack || parser->stack.stacksize<17) return false;
+    unsigned seen=0;
+    bool back=false;
+    for (const auto& binding:bindings) {
+        if (binding.order==1999) {
+            if (back || !ScriptInstance(binding.instance,"DIA_WULSTAN_UPGRADE_END")
+                || !ScriptInstance(binding.action,mageRobeBack.symbol)) return false;
+            back=true;continue;
+        }
+        const int index=binding.order-10612;
+        if (index<0 || index>=static_cast<int>(std::size(mageRobeInfos)) || (seen&(1u<<index))) return false;
+        const std::string infoName=mageRobeInfos[index];
+        const std::string recipeName="RECIPE_"+infoName.substr(3);
+        if (!ScriptInstance(binding.instance,infoName.c_str()) || !ScriptInstance(binding.action,(infoName+"_INFO").c_str())) return false;
+        int recipe=-1;table->GetValue(recipe,binding.order-10500);
+        if (recipe<=0) return false;
+        auto* rs=parser->GetSymbol(recipe);
+        auto* action=parser->GetSymbol(binding.action);
+        auto* info=parser->GetSymbol(binding.instance);
+        if (!ScriptInstance(recipe,recipeName.c_str()) || !rs || rs->type!=zPAR_TYPE_INSTANCE
+            || parser->GetBaseClass(rs)!=recipeClass || !info || info->type!=zPAR_TYPE_INSTANCE
+            || parser->GetBaseClass(info)!=infoClass || !action || action->type!=zPAR_TYPE_FUNC
+            || action->ele!=0 || !action->HasFlag(zPAR_FLAG_CONST) || action->HasFlag(zPAR_FLAG_CLASSVAR)) return false;
+        int start=-1;action->GetStackPos(start,0);
+        if (start<0 || start>parser->stack.stacksize-17) return false;
+        const auto* b=reinterpret_cast<const unsigned char*>(parser->stack.stack+start);
+        const auto word=[b](int at) {
+            return std::uint32_t(b[at])|(std::uint32_t(b[at+1])<<8)|(std::uint32_t(b[at+2])<<16)|(std::uint32_t(b[at+3])<<24);
+        };
+        if (b[0]!=64 || word(1)!=static_cast<std::uint32_t>(recipe)
+            || b[5]!=65 || word(6)!=static_cast<std::uint32_t>(instanceVar) || b[10]!=9 || b[11]!=61
+            || word(12)!=static_cast<std::uint32_t>(amountStart) || b[16]!=60) return false;
+        seen|=1u<<index;
+    }
+    return back && seen!=0;
+}
+
 ArcholosList ArcholosListOverlay() {
     if (!ogame || !ActiveChoiceSession()) {
         recipeProof.reset();
@@ -1111,6 +1182,7 @@ ArcholosList ArcholosListOverlay() {
     }
     if (manager->Npc != player) {
         recipeProof.reset();
+        if (MageRobeContext()) return MatchesMageRobeRecipes() ? ArcholosList::Recipe : ArcholosList::None;
         return MatchesArcholosMarkusTrophies() ? ArcholosList::TrophyOffer : ArcholosList::None;
     }
     if (!player->GetInteractMob()) {
@@ -1303,7 +1375,7 @@ bool GameOwnsDialogue() {
 
     // CraftingView is a native overlay driven by the engine's highlighted row.
     // Its flag is declared const in Archolos but changed by the script show/hide.
-    if (ScriptInt("CRAFTINGVIEW_ISOPEN", true).value_or(0) || ArcholosPreviewOwnsList()) return true;
+    if (MageRobeContext() || ScriptInt("CRAFTINGVIEW_ISOPEN", true).value_or(0) || ArcholosPreviewOwnsList()) return true;
     if (manager->Mode != Manager::INFO_MGR_MODE_CHOICE || !manager->Info) return false;
 
     // These scripts preview the highlighted choice before confirmation. Our
@@ -1800,8 +1872,8 @@ void SyncRecipeLayout() {
     if (!RecipeLayoutVmIdle()) return;
     if (ScriptInt("CRAFTINGVIEW_ISOPEN",true)!=1) recipeLayoutRestorePending=false;
     const bool live=!finalShutdown && !loadDepth && parser && ogame && player && screen && zrenderer
-        && ogame->hpBar && manager && ActiveChoiceSession() && manager->Npc==player
-        && player->GetInteractMob() && manager->DlgChoice && manager->DlgChoice!=manager->DlgStatus
+        && ogame->hpBar && manager && ActiveChoiceSession()
+        && ((manager->Npc==player && player->GetInteractMob()) || MageRobeContext()) && manager->DlgChoice && manager->DlgChoice!=manager->DlgStatus
         && !manager->IsWaitingForEnd && !manager->IsWaitingForClose && !miningRun
         && handoff.OwnsUI() && HasArcholosDialogueScripts() && !OtherUiOwnsInput();
     if (!live) {ReleaseRecipeLayout(true);return;}
